@@ -17,7 +17,7 @@ from .. import config, drawing, theme
 from ..detector import FrameResult, emotion_scores
 from ..theme import px
 from ..video import VideoWorker
-from .widgets import BarList, Card, ImageView, Timeline, labeled_scale, rows_to_show
+from .widgets import BarList, Card, FlowRow, ImageView, Timeline, labeled_scale, rows_to_show
 
 
 class FilesTab(ttk.Frame):
@@ -88,12 +88,11 @@ class FilesTab(ttk.Frame):
 
         bar = Card(middle, padding=10)
         bar.grid(row=1, column=0, sticky="ew", pady=(px(10), 0))
-        top = ttk.Frame(bar.body, style="Card.TFrame")
+        top = FlowRow(bar.body, gap=18)  # wraps in a narrow window, so the checkbox keeps its text
         top.pack(fill="x")
-        labeled_scale(top, "Confidence threshold", self.app.confidence, 0.05, 0.95, lambda v: f"{v:.0%}").pack(side="left")
-        ttk.Checkbutton(top, text="One box per face", variable=self.app.one_box).pack(side="left", padx=(px(18), 0))
-        self.caption = ttk.Label(top, text="", style="CardMuted.TLabel")
-        self.caption.pack(side="right")
+        top.add(labeled_scale(top, "Confidence threshold", self.app.confidence, 0.05, 0.95, lambda v: f"{v:.0%}"))
+        top.add(ttk.Checkbutton(top, text="One box per face", variable=self.app.one_box))
+        self.caption = top.add(ttk.Label(top, text="", style="CardMuted.TLabel"))
 
         self.video_bar = ttk.Frame(bar.body, style="Card.TFrame")
         self.play_button = ttk.Button(self.video_bar, text="Pause", command=self.toggle_video, width=8)
@@ -110,6 +109,9 @@ class FilesTab(ttk.Frame):
         # --- right: details of the selected image ---
         right = Card(self, "Faces in this image", width=320)
         right.grid(row=0, column=2, sticky="ns")
+        # Packed first, from the bottom, so a low window never hides the button.
+        ttk.Button(right.body, text="Save annotated image…", command=self.save_image).pack(
+            side="bottom", anchor="w", pady=(px(14), 0))
         self.faces_table = ttk.Treeview(right.body, columns=("emotion", "confidence", "size"), show="headings", height=6)
         for column, title, width in (("emotion", "Emotion", 110), ("confidence", "Confidence", 100), ("size", "Box size", 90)):
             self.faces_table.heading(column, text=title, anchor="w")
@@ -123,7 +125,6 @@ class FilesTab(ttk.Frame):
         self.bars.pack(fill="x")
         self.timing = ttk.Label(right.body, text="", style="CardMuted.TLabel", wraplength=px(270), justify="left")
         self.timing.pack(anchor="w", pady=(px(14), 0))
-        ttk.Button(right.body, text="Save annotated image…", command=self.save_image).pack(anchor="w", pady=(px(14), 0))
         self.refresh_model()
 
     # ---------------------------------------------------------------- helpers

@@ -12,12 +12,14 @@ By [denizkarya1999](https://github.com/denizkarya1999) · [personal website](htt
 
 | Tab | What you see |
 |---|---|
+| **Coach** | The webcam prototype of the interaction coach: the recommended action on screen, the plan and its cost, the interaction state, and **Continue** and **Stop** buttons for what the person says. A switch chooses the agent that decides, uniform-cost search or the if-then rules, and the other one is shown next to it. |
+| **Action comparison** | Both agents on the same scripted scenarios: how often each one matches the reference actions, where they differ, and the action-comparison report. |
 | **Live camera** | Real-time detection on a webcam. The current emotion, the confidence for each of the seven emotions, a 30-second timeline, and session numbers: frames per second, camera-to-screen delay, model time. |
 | **Files** | Detection on images, folders of images and videos you choose. A table of the faces in each image, a summary over all files, a per-frame timeline for videos, CSV export and annotated images. |
 | **Evaluation** | Accuracy on a labeled test set: overall and per emotion with 95% confidence intervals, a confusion matrix, baselines, time per image, a browsable list of every error, and a written description of the experimental setting. |
 | **Training results** | The model's training setup and its loss and validation curves, read from the weights file itself. |
-| **Coach** | The webcam prototype of the interaction coach: the recommended action on screen, the plan and its cost, the interaction state, **Continue** and **Stop** buttons for what the person says, and what the if-then rules would do instead. |
-| **Action comparison** | Both agents on the same scripted scenarios: how often each one matches the reference actions, where they differ, and the action-comparison report. |
+
+The window opens on the **Coach** tab.
 
 Three ideas from the project proposal are built into the live tabs:
 
@@ -111,9 +113,11 @@ The defaults (confidence 0.25, IoU 0.45) are the ones Ultralytics uses for the c
 
 ## The coach
 
-The **Coach** tab is the webcam prototype: camera frame → emotion and confidence → interaction state → uniform-cost search → one recommended action on screen. Press **Start coach**, sit close to the camera (or use **Zoom**), and use **Continue** and **Stop** to say what the person says.
+The **Coach** tab is the webcam prototype: camera frame → emotion and confidence → interaction state → agent → one recommended action on screen. Press **Start coach**, sit close to the camera (or use **Zoom**), and use **Continue** and **Stop** to say what the person says.
 
-The exchange moves in steps (every 3 seconds by default, or with **Step now**). At each step the recommended action counts as taken. A press on Continue or Stop is a step of its own, at once.
+**Which agent decides.** The switch next to **Decided by** chooses between **Uniform-cost search** (the default) and **If-then rules**. The chosen agent's action is the one shown large and the one taken at each step. The other agent gets the same input and is shown below it for comparison, marked "same" or "differs". You can switch at any time, also in the middle of an exchange: the steps so far stay, and the table and the session log record which agent decided each step.
+
+The exchange moves in steps (every 3 seconds by default, or with **Step now**). At each step the action of the deciding agent counts as taken. A press on Continue or Stop is a step of its own, at once.
 
 **State.** What both agents may use:
 
@@ -133,7 +137,7 @@ The exchange moves in steps (every 3 seconds by default, or with **Step now**). 
 - *What the plan assumes.* A question is answered on the next wait while it is fresh, an unclear expression clears up after a wait, and a person who was allowed to go on stays at ease. When the camera or a button shows something else, the agent plans again.
 - *Ties.* Between plans of equal cost, the one with the gentler first action wins: wait, ask, continue, end.
 
-With the default costs this gives: an uneasy face at the greeting → ask permission; still uneasy and no answer → wait (asking again costs more); still no answer after two waits → ask once more; again no answer → end. The **Why** panel shows the comparison the search made: the cost of the cheapest plan for each possible first action.
+With the default costs this gives: an uneasy face at the greeting → ask permission; still uneasy and no answer → wait (asking again costs more); still no answer after two waits → ask once more; again no answer → end. The **Why** panel shows the comparison the search made: the cost of the cheapest plan for each possible first action. It stays on screen, headed "Search agent, for comparison", when the if-then rules decide.
 
 **If-then rules (the baseline).** The same input, no look-ahead and no memory of what was already done:
 
@@ -142,6 +146,8 @@ With the default costs this gives: an uneasy face at the greeting → ask permis
 3. The expression is unclear (no face, low confidence, or an emotion in the "unsure" group): wait.
 4. The person looks uneasy: ask permission.
 5. Otherwise: continue.
+
+Because the rules have no memory, an exchange they decide never ends on its own with a person who stays uneasy and does not answer: they ask at every step. The search agent asks, waits, asks once more and then ends.
 
 **Settings.** **Planner settings…** changes which emotion counts as at ease, uneasy or unsure, the confidence needed to trust an emotion (default 0.40), the cost of asking again (2), the number of waits until a question counts as unanswered (2) and the cost of ending early (4). **Save as my defaults** writes them to `planner_settings.json`.
 
@@ -196,7 +202,7 @@ Everything is saved only when you ask for it, by default under `outputs/`.
 | | `summary.json`, `steps.csv`, `by_reference_action.csv` | The numbers behind it |
 | | `agreement.png` | The agreement chart at print resolution |
 | | `scenarios.yaml`, `planner_settings.json` | The exact scenarios and settings that were compared |
-| Coach | Session log (one row per step) | Stage, emotion, both agents' actions, the plan and its cost, the delay |
+| Coach | Session log (one row per step) | Stage, emotion, which agent decided, the action taken, both agents' actions, the plan and its cost, the delay |
 | Files | CSV of all faces, annotated images | |
 | Live camera | Snapshot, session log (one row per frame) | |
 | Training results | Training curves as PNG | |
@@ -229,13 +235,13 @@ tools/make_icon.py       Draws the application icon
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, and the action comparison with its report files.
+The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, an exchange decided by each agent, and the action comparison with its report files.
 
 ## Limits
 
 - **Close-up faces.** The emotion model was trained on portraits in which the face fills most of the picture. In a quick check it found a frontal face that filled about 40% or more of the picture's height and missed it at 30% or less. Sit close to the camera or raise **Zoom** (it keeps the middle of the frame), and expect "no face" on wide photos.
 - **The coach is a prototype.** One person, scripted exchanges, on a PC webcam. Its emotion groups and costs are placeholders until a rubric sets them, and a facial expression is not a reliable measure of what a person feels. Do not use it to make decisions about people.
-- **Steps, not actions.** Nothing checks that the recommended action was really carried out. In the Coach tab it simply counts as taken at each step.
+- **Steps, not actions.** Nothing checks that the recommended action was really carried out. In the Coach tab the action of the agent that decides simply counts as taken at each step.
 - The emotion colors are told apart by their labels as well as by color; some pairs are close for color-blind viewers, so every colored mark has its name next to it.
 - "Confidence per emotion" shows, for the main face, the highest confidence the model gave to each emotion among its overlapping boxes. These are detector confidences, not probabilities that add up to 100%.
 - A model with more than 12 classes gets tables but no confusion-matrix chart.

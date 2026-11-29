@@ -26,6 +26,59 @@ class Card(tk.Frame):
             ttk.Label(self.body, text=title, style="CardHeading.TLabel").pack(anchor="w", pady=(0, px(8)))
 
 
+class FlowRow(ttk.Frame):
+    """A row of controls that wraps onto more lines when the window is too narrow.
+
+    Every control keeps the size it asks for, so the text of a button is never cut
+    off: what does not fit on a line moves to the next one.
+    """
+
+    def __init__(self, parent, gap: int = 8, line_gap: int = 8, style: str = "Card.TFrame"):
+        super().__init__(parent, style=style, height=1)
+        self._items: list[tuple[tk.Widget, int]] = []  # each control and the space before it
+        self._gap, self._line_gap = px(gap), px(line_gap)
+        self._placed: list[tuple[int, int]] | None = None
+        self._size = (1, 1)  # the height and width this row asks for
+        self.lines = 1
+        self.bind("<Configure>", self._flow)
+
+    def add(self, widget, gap: int | None = None):
+        """Put `widget`, a child of this row, at its end. `gap` is the space before it."""
+        self._items.append((widget, self._gap if gap is None else px(gap)))
+        widget.bind("<Configure>", self._flow, add="+")  # its text may change, and with it its width
+        self._flow()
+        return widget
+
+    def _flow(self, _event=None) -> None:
+        available = self.winfo_width()
+        lines: list[list[tuple[tk.Widget, int, int]]] = [[]]  # per line: control, x, width
+        x = 0
+        for widget, gap in self._items:
+            width = widget.winfo_reqwidth()
+            space = gap if lines[-1] else 0
+            if lines[-1] and available > 1 and x + space + width > available:
+                lines.append([])
+                x = space = 0
+            lines[-1].append((widget, x + space, width))
+            x += space + width
+
+        positions, y = [], 0
+        for line in lines:
+            height = max((widget.winfo_reqheight() for widget, _, _ in line), default=0)
+            positions += [(left, y + (height - widget.winfo_reqheight()) // 2) for widget, left, _ in line]
+            y += height + self._line_gap
+        total = max(1, y - self._line_gap)
+        widest = max((width for line in lines for _, _, width in line), default=1)
+        if positions != self._placed:
+            self._placed = positions
+            for (widget, _), (left, top) in zip(self._items, positions):
+                widget.place(x=left, y=top)
+        self.lines = len(lines)
+        if self._size != (total, widest):
+            self._size = (total, widest)
+            self.configure(height=total, width=widest)
+
+
 class StatTile(ttk.Frame):
     """A labeled number with a short note under it."""
 

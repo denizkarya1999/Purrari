@@ -194,6 +194,45 @@ class RuleAgent(unittest.TestCase):
             self.assertEqual(search_agent(state, S).action, rule_agent(state, S).action)
 
 
+class ChoiceOfAgent(unittest.TestCase):
+    """The Coach tab lets either agent decide the steps."""
+
+    @staticmethod
+    def actions_taken(agent: str, emotion: str, steps: int) -> list[str]:
+        """An exchange in which the camera keeps showing `emotion` and nobody presses a button."""
+        state, taken = InteractionState(), []
+        for _ in range(steps):
+            state = seen(state, emotion)
+            action = planner.recommend(agent, state, S).action
+            if action is None:
+                break
+            taken.append(action)
+            state = take(state, action, S)
+        return taken
+
+    def test_recommend_asks_the_named_agent(self):
+        asked = seen(InteractionState(prompts=1), "fear")
+        self.assertEqual(planner.recommend(planner.SEARCH_AGENT, asked, S).action, WAIT)
+        self.assertEqual(planner.recommend(planner.RULE_AGENT, asked, S).action, ASK)
+        with self.assertRaises(ValueError):
+            planner.recommend("coin toss", asked, S)
+
+    def test_the_search_gives_up_and_the_rules_keep_asking(self):
+        self.assertEqual(self.actions_taken(planner.SEARCH_AGENT, "fear", 20),
+                         [ASK, WAIT, WAIT, ASK, WAIT, WAIT, END])
+        self.assertEqual(self.actions_taken(planner.RULE_AGENT, "fear", 20), [ASK] * 20)
+
+    def test_both_agents_finish_with_a_person_at_ease(self):
+        for agent in planner.AGENTS:
+            self.assertEqual(self.actions_taken(agent, "Happy", 20), [CONTINUE] * 3)
+
+    def test_a_plan_is_written_with_repeats_folded(self):
+        self.assertEqual(planner.describe_plan([ASK, WAIT, CONTINUE, CONTINUE, CONTINUE]),
+                         "ask permission → wait → continue ×3")
+        self.assertEqual(planner.describe_plan([WAIT]), "wait")
+        self.assertEqual(planner.describe_plan([]), "")
+
+
 class Scenarios(unittest.TestCase):
     def script(self, steps: list[dict], **rubric) -> scenarios.ScenarioSet:
         return scenarios.parse_scenarios({"rubric": rubric, "scenarios": [{"name": "Test", "steps": steps}]})

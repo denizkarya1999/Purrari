@@ -24,7 +24,8 @@ class PurrariApp(tk.Tk):
         width = min(px(1500), self.winfo_screenwidth() - px(80))
         height = min(px(960), self.winfo_screenheight() - px(120))
         self.geometry(f"{width}x{height}")
-        self.minsize(min(px(1100), width), min(px(720), height))
+        # Tall enough for the side panel of the Coach tab, which is the tallest thing in the window.
+        self.minsize(min(px(1100), width), min(px(950), height))
 
         self.detector: EmotionDetector | None = None
         self.model_info: ModelInfo | None = None
@@ -95,19 +96,21 @@ class PurrariApp(tk.Tk):
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, pady=(px(6), 0))
+        self.coach = CoachTab(self.tabs, self)
+        self.compare = CompareTab(self.tabs, self)
         self.live = LiveTab(self.tabs, self)
         self.files = FilesTab(self.tabs, self)
         self.evaluation = EvaluationTab(self.tabs, self)
         self.training = TrainingTab(self.tabs, self)
-        self.coach = CoachTab(self.tabs, self)
-        self.compare = CompareTab(self.tabs, self)
+        # The coach and its comparison come first: they are what the project is about.
+        self.tabs.add(self.coach, text="Coach")
+        self.tabs.add(self.compare, text="Action comparison")
         self.tabs.add(self.live, text="Live camera")
         self.tabs.add(self.files, text="Files")
         self.tabs.add(self.evaluation, text="Evaluation")
         self.tabs.add(self.training, text="Training results")
-        self.tabs.add(self.coach, text="Coach")
-        self.tabs.add(self.compare, text="Action comparison")
-        self.pages = [self.live, self.files, self.evaluation, self.training, self.coach, self.compare]
+        self.tabs.select(self.coach)  # the window opens on the Coach
+        self.pages = [self.coach, self.compare, self.live, self.files, self.evaluation, self.training]
         if self._planner_settings_problem:  # a setting that is silently ignored would change results unnoticed
             self.after(600, lambda: messagebox.showwarning(config.APP_NAME, self._planner_settings_problem))
 

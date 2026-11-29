@@ -1,13 +1,14 @@
 """Coach tab: the webcam prototype of the interaction coach.
 
 Camera frame -> emotion detector -> averaged emotion and confidence -> interaction
-state -> uniform-cost search -> recommended action on screen. The if-then rules
-get the same input and are shown next to it. The Continue and Stop buttons stand
-for what the person says.
+state -> agent -> recommended action on screen. A switch chooses the agent that
+decides: uniform-cost search (the default) or the if-then rules. Both get the same
+input, and the one that does not decide is shown next to it for comparison. The
+Continue and Stop buttons stand for what the person says.
 
-The exchange moves in steps. At every step the recommended action counts as
-taken: "continue" moves to the next stage, "ask permission" leaves a question
-open, and so on. A press on Continue or Stop is a step of its own, at once.
+The exchange moves in steps. At every step the action of the deciding agent
+counts as taken: "continue" moves to the next stage, "ask permission" leaves a
+question open, and so on. A press on Continue or Stop is a step of its own, at once.
 """
 
 from __future__ import annotations
@@ -31,10 +32,14 @@ from ..smoothing import EmotionSmoother, pick_label
 from ..theme import px
 from ..video import VideoWorker
 from .planner_dialog import open_planner_settings
-from .widgets import ActionGlyph, BarList, Card, ImageView, StageTrack, labeled_scale
+from .widgets import ActionGlyph, BarList, Card, FlowRow, ImageView, StageTrack, labeled_scale
 
 PANEL_REFRESH_SECONDS = 0.12
 ACTION_TITLES = {planner.WAIT: "Wait", planner.ASK: "Ask permission", planner.CONTINUE: "Continue", planner.END: "End"}
+AGENT_TITLES = {planner.SEARCH_AGENT: "Uniform-cost search", planner.RULE_AGENT: "If-then rules"}
+AGENT_SHORT = {planner.SEARCH_AGENT: "Search", planner.RULE_AGENT: "Rules"}
+AGENT_NOW_DECIDES = {planner.SEARCH_AGENT: "Uniform-cost search now decides the steps.",
+                     planner.RULE_AGENT: "The if-then rules now decide the steps."}
 DIFFER_BACKGROUND = "#fdf3d8"
 
 
@@ -53,6 +58,7 @@ class CoachTab(ttk.Frame):
         self.zoom = tk.DoubleVar(value=1.0)
         self.smoothing_seconds = tk.DoubleVar(value=config.DEFAULT_SMOOTHING_SECONDS)
         self.auto = tk.BooleanVar(value=True)
+        self.agent = tk.StringVar(value=planner.SEARCH_AGENT)  # the agent whose action is taken at each step
         self.step_seconds = tk.DoubleVar(value=config.DEFAULT_STEP_SECONDS)
         self.smoother: EmotionSmoother | None = None
         self.class_names: list[str] = []
@@ -63,6 +69,7 @@ class CoachTab(ttk.Frame):
         for variable in (app.confidence, app.one_box, self.mirror, self.zoom, self.smoothing_seconds):
             variable.trace_add("write", lambda *_: self._sync_settings())
         self.auto.trace_add("write", lambda *_: self._schedule_step())
+        self.agent.trace_add("write", lambda *_: self._agent_changed())
         self._sync_settings()
         self.refresh_model()
         self._decide()
@@ -91,8 +98,8 @@ class CoachTab(ttk.Frame):
         self.session_label = ttk.Label(heading, text="", style="CardMuted.TLabel")
         self.session_label.pack(side="right")
         columns = [("step", "Step", 50), ("time", "Time", 62), ("stage", "Stage", 110), ("emotion", "Emotion", 118),
-                   ("looks", "Looks", 74), ("person", "Person said", 96), ("search", "Search agent", 128),
-                   ("rules", "If-then rules", 190)]
+                   ("looks", "Looks", 74), ("person", "Person said", 96), ("decided", "Decided by", 92),
+                   ("search", "Search agent", 128), ("rules", "If-then rules", 190)]
         table = ttk.Frame(steps.body, style="Card.TFrame")
         table.pack(fill="x")
         self.table = ttk.Treeview(table, columns=[c for c, _, _ in columns], show="headings", height=5,
@@ -109,39 +116,48 @@ class CoachTab(ttk.Frame):
         # --- controls ---
         controls = Card(self, padding=10)
         controls.grid(row=2, column=0, sticky="ew", pady=(px(10), 0))
-        row = ttk.Frame(controls.body, style="Card.TFrame")
+        # Both rows wrap in a narrow window, so no button is ever cut off.
+        row = FlowRow(controls.body)
         row.pack(fill="x")
-        ttk.Label(row, text="Camera", style="Card.TLabel").pack(side="left")
-        ttk.Combobox(row, textvariable=self.camera, values=["0", "1", "2", "3"], width=10).pack(
-            side="left", padx=(px(8), px(10)))
-        self.start_button = ttk.Button(row, text="Start coach", style="Accent.TButton", command=self.toggle)
-        self.start_button.pack(side="left")
-        self.restart_button = ttk.Button(row, text="Restart exchange", command=self.restart)
-        self.restart_button.pack(side="left", padx=(px(8), 0))
-        self.step_button = ttk.Button(row, text="Step now", command=lambda: self.step("button"), state="disabled")
-        self.step_button.pack(side="left", padx=(px(8), 0))
-        self.log_button = ttk.Button(row, text="Save session log…", command=self.save_log, state="disabled")
-        self.log_button.pack(side="left", padx=(px(8), 0))
-        ttk.Button(row, text="Planner settings…", command=lambda: open_planner_settings(self.app)).pack(
+        camera = ttk.Frame(row, style="Card.TFrame")
+        ttk.Label(camera, text="Camera", style="Card.TLabel").pack(side="left")
+        ttk.Combobox(camera, textvariable=self.camera, values=["0", "1", "2", "3"], width=10).pack(
             side="left", padx=(px(8), 0))
+        row.add(camera)
+        self.start_button = row.add(ttk.Button(row, text="Start coach", style="Accent.TButton", command=self.toggle),
+                                    gap=10)
+        self.restart_button = row.add(ttk.Button(row, text="Restart exchange", command=self.restart))
+        self.step_button = row.add(ttk.Button(row, text="Step now", command=lambda: self.step("button"),
+                                              state="disabled"))
+        self.log_button = row.add(ttk.Button(row, text="Save session log…", command=self.save_log, state="disabled"))
+        row.add(ttk.Button(row, text="Planner settings…", command=lambda: open_planner_settings(self.app)))
 
-        options = ttk.Frame(controls.body, style="Card.TFrame")
+        options = FlowRow(controls.body, gap=10)
         options.pack(fill="x", pady=(px(10), 0))
-        ttk.Checkbutton(options, text="Step every", variable=self.auto).pack(side="left")
-        labeled_scale(options, "", self.step_seconds, 1.0, 10.0, lambda v: f"{v:.1f} s", width=90).pack(side="left")
-        labeled_scale(options, "Average over", self.smoothing_seconds, 0.0, 3.0, lambda v: f"{v:.1f} s", width=90).pack(
-            side="left", padx=(px(10), 0))
-        labeled_scale(options, "Zoom", self.zoom, 1.0, 3.0, lambda v: f"{v:.1f}×", width=90).pack(
-            side="left", padx=(px(10), 0))
-        ttk.Checkbutton(options, text="Mirror", variable=self.mirror).pack(side="left", padx=(px(6), 0))
+        every = ttk.Frame(options, style="Card.TFrame")
+        ttk.Checkbutton(every, text="Step every", variable=self.auto).pack(side="left")
+        labeled_scale(every, "", self.step_seconds, 1.0, 10.0, lambda v: f"{v:.1f} s", width=90).pack(side="left")
+        options.add(every)
+        options.add(labeled_scale(options, "Average over", self.smoothing_seconds, 0.0, 3.0, lambda v: f"{v:.1f} s",
+                                  width=90))
+        options.add(labeled_scale(options, "Zoom", self.zoom, 1.0, 3.0, lambda v: f"{v:.1f}×", width=90))
+        options.add(ttk.Checkbutton(options, text="Mirror", variable=self.mirror), gap=6)
 
         # --- side panel ---
         side = ttk.Frame(self, width=px(400))
         side.grid(row=0, column=1, rowspan=3, sticky="ns", padx=(px(12), 0))
         side.pack_propagate(False)
 
-        card = Card(side, "Recommended action", padding=12)
+        card = Card(side, padding=12)
         card.pack(fill="x")
+        heading = ttk.Frame(card.body, style="Card.TFrame")
+        heading.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(heading, text="Decided by", style="CardHeading.TLabel").pack(side="left")
+        switch = ttk.Frame(heading, style="Card.TFrame")  # which agent decides
+        switch.pack(side="right")
+        for agent in planner.AGENTS:
+            ttk.Radiobutton(switch, text=AGENT_TITLES[agent], value=agent, variable=self.agent,
+                            style="Switch.Toolbutton").pack(side="left")
         head = ttk.Frame(card.body, style="Card.TFrame")
         head.pack(fill="x")
         self.glyph = ActionGlyph(head)
@@ -187,16 +203,18 @@ class CoachTab(ttk.Frame):
             self.facts[key] = value
 
         # The comparison the search makes: what the cheapest plan costs with each first action.
-        card = Card(side, "Why: cheapest plan by first action", padding=12)
+        # Under it, the agent that does not decide.
+        card = Card(side, padding=12)
         card.pack(fill="x", pady=(px(10), 0))
+        self.why_title = ttk.Label(card.body, text="", style="CardHeading.TLabel")
+        self.why_title.pack(anchor="w", pady=(0, px(8)))
         self.options = BarList(card.body, rows=4, label_width=104, value_width=96)
         self.options.pack(fill="x")
-        ttk.Separator(card.body).pack(fill="x", pady=px(8))
-        self.rules_label = ttk.Label(card.body, text="If-then rules: –", style="Card.TLabel", wraplength=px(370),
-                                     justify="left")
-        self.rules_label.pack(anchor="w")
-        self.rules_note = ttk.Label(card.body, text="", style="CardMuted.TLabel", wraplength=px(370), justify="left")
-        self.rules_note.pack(anchor="w")
+        ttk.Separator(card.body).pack(fill="x", pady=px(6))
+        self.other_label = ttk.Label(card.body, text="", style="Card.TLabel", wraplength=px(370), justify="left")
+        self.other_label.pack(anchor="w")
+        self.other_note = ttk.Label(card.body, text="", style="CardMuted.TLabel", wraplength=px(370), justify="left")
+        self.other_note.pack(anchor="w")
 
     # --------------------------------------------------------------- settings
     def _sync_settings(self) -> None:
@@ -233,6 +251,7 @@ class CoachTab(ttk.Frame):
         self.exchange = 1
         self.log = []
         self.differ_count = 0
+        self.decided = {agent: 0 for agent in planner.AGENTS}  # steps each agent decided
         self.latencies: deque[float] = deque(maxlen=600)
         self.plan_times: deque[float] = deque(maxlen=600)
         self.last_latency_ms = float("nan")
@@ -339,18 +358,32 @@ class CoachTab(ttk.Frame):
         self.rules = planner.rule_agent(self.state, self.planner_settings)
         self.plan_times.append((time.perf_counter() - started) * 1000)
 
+    @property
+    def acting(self) -> planner.Recommendation:
+        """The recommendation of the agent that decides."""
+        return self.rules if self.agent.get() == planner.RULE_AGENT else self.search
+
+    def _agent_changed(self) -> None:
+        """The other agent decides from now on. The exchange and its steps so far stay."""
+        self._schedule_step()  # a full interval to read the new recommendation
+        self._update_panel()
+        if self.worker:
+            self.app.set_status(AGENT_NOW_DECIDES[self.agent.get()])
+
     def _schedule_step(self) -> None:
         on = self.worker is not None and self.auto.get() and not self.state.is_over(self.planner_settings)
         self.next_step_at = time.perf_counter() + float(self.step_seconds.get()) if on else None
 
     def step(self, trigger: str) -> None:
-        """Take the recommended action: write it down and move the exchange on."""
+        """Take the action of the agent that decides: write it down and move the exchange on."""
         settings = self.planner_settings
-        if self.worker is None or self.search.action is None or self.state.is_over(settings):
+        agent, acting = self.agent.get(), self.acting
+        if self.worker is None or acting.action is None or self.state.is_over(settings):
             return
         state, search, rules, seen = self.state, self.search, self.rules, self.observation
         differ = search.action != rules.action
         self.differ_count += differ
+        self.decided[agent] += 1
         row = {
             "exchange": self.exchange,
             "step": len(self.log) + 1,
@@ -363,6 +396,8 @@ class CoachTab(ttk.Frame):
             "person": state.person,
             "questions_unanswered": state.prompts,
             "waits_since_question": state.waited,
+            "decided_by": agent,
+            "action_taken": acting.action,
             "search_agent": search.action,
             "search_plan": " > ".join(search.plan),
             "search_plan_cost": search.cost,
@@ -374,11 +409,11 @@ class CoachTab(ttk.Frame):
         emotion = f"{theme.display_name(seen.emotion)} {seen.confidence:.0%}" if seen.emotion else "No face"
         item = self.table.insert("", "end", tags=("differ",) if differ else (), values=(
             row["step"], f"{row['seconds']:.1f} s", row["stage"].capitalize(), emotion, state.comfort.capitalize(),
-            state.person.capitalize() or "–", title_of(search.action),
+            state.person.capitalize() or "–", AGENT_SHORT[agent], title_of(search.action),
             title_of(rules.action) + ("  (differs)" if differ else "")))
         self.table.see(item)
 
-        self.state = planner.take(state, search.action, settings)
+        self.state = planner.take(state, acting.action, settings)
         self._decide()
         self._schedule_step()
         self._update_panel()
@@ -417,6 +452,8 @@ class CoachTab(ttk.Frame):
     def _update_panel(self) -> None:
         self._panel_updated = time.perf_counter()
         settings, state, search, rules = self.planner_settings, self.state, self.search, self.rules
+        agent, acting = self.agent.get(), self.acting
+        by_search = agent == planner.SEARCH_AGENT
         over = state.is_over(settings)
 
         self.track.set([s.capitalize() for s in settings.stages] + ["Finished"], state.stage, state.ended)
@@ -429,14 +466,17 @@ class CoachTab(ttk.Frame):
         elif over:
             self.glyph.set(None)
             self.action_label.configure(text="Ended" if state.ended else "Finished")
-            self.reason_label.configure(text=search.reason)
+            self.reason_label.configure(text=acting.reason)
             self.plan_label.configure(text="“Restart exchange” begins again at the first stage.")
         else:
-            self.glyph.set(search.action)
-            self.action_label.configure(text=title_of(search.action))
-            self.reason_label.configure(text=search.reason)
-            plan = " → ".join(search.plan)
-            self.plan_label.configure(text=f"Plan: {plan}. Cost {search.cost:g}." if search.plan else "")
+            self.glyph.set(acting.action)
+            self.action_label.configure(text=title_of(acting.action))
+            self.reason_label.configure(text=acting.reason)
+            if not by_search:
+                self.plan_label.configure(text="The rules look only at this moment: no plan and no cost.")
+            else:
+                plan = planner.describe_plan(search.plan)
+                self.plan_label.configure(text=f"Plan: {plan}. Cost {search.cost:g}." if search.plan else "")
 
         if self.next_step_at is None:
             self.countdown.configure(value=0)
@@ -480,14 +520,19 @@ class CoachTab(ttk.Frame):
                              f"cost {cost:g}" + ("  ✓" if chosen else "")))
         self.options.set_rows(rows)
 
-        if rules.action is None or idle:
-            self.rules_label.configure(text="If-then rules: –")
-            self.rules_note.configure(text="")
+        # The agent that does not decide, for comparison.
+        self.why_title.configure(text="Why: cheapest plan by first action" if by_search
+                                 else "Search agent, for comparison")
+        other_agent = planner.RULE_AGENT if by_search else planner.SEARCH_AGENT
+        other = rules if by_search else search
+        if other.action is None or idle:
+            self.other_label.configure(text=f"{AGENT_TITLES[other_agent]}: –")
+            self.other_note.configure(text="")
         else:
-            same = rules.action == search.action
-            self.rules_label.configure(text=f"If-then rules: {title_of(rules.action)}")
-            self.rules_note.configure(text=f"{rules.reason} " + ("Same as the search agent." if same
-                                                                 else "Differs from the search agent."))
+            same = other.action == acting.action
+            self.other_label.configure(text=f"{AGENT_TITLES[other_agent]}: {title_of(other.action)}"
+                                            + ("  (same)" if same else "  (differs)"))
+            self.other_note.configure(text=other.reason)
 
         self.session_label.configure(text=self.session_summary())
 
@@ -522,6 +567,8 @@ class CoachTab(ttk.Frame):
             file.write(f"# zoom: {self.zoom.get():.1f}\n")
             file.write(f"# planner settings: {json.dumps(self.planner_settings.to_dict())}\n")
             file.write(f"# steps: {len(self.log)}, agents differ in {self.differ_count}\n")
+            file.write("# steps decided by " + ", by ".join(f"{agent}: {count}" for agent, count
+                                                              in self.decided.items()) + "\n")
             if self.latencies:
                 file.write(f"# camera-to-advice latency ms over the last {len(self.latencies)} frames: "
                            f"median {np.median(self.latencies):.1f}, 95th percentile "

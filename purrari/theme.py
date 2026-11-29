@@ -220,6 +220,19 @@ def setup_tk(root) -> None:
     )
     style.configure("Note.TLabel", background="#fdf3d8", foreground=INK, padding=(px(10), px(6)))
 
+    # A two-way switch made of radio buttons, for the choice of agent in the Coach tab.
+    style.configure("Switch.Toolbutton", padding=(px(8), px(4)), anchor="center", font=FONTS["small_bold"],
+                    background=CARD, foreground=INK_2, bordercolor=AXIS, lightcolor=CARD, darkcolor=CARD,
+                    relief="solid", borderwidth=1)
+    style.map(
+        "Switch.Toolbutton",
+        background=[("selected", ACCENT), ("pressed", GRID), ("active", "#f0efec")],
+        foreground=[("selected", "#ffffff")],
+        bordercolor=[("selected", ACCENT)],
+        lightcolor=[("selected", ACCENT)],
+        darkcolor=[("selected", ACCENT)],
+    )
+
     style.configure("TCheckbutton", background=CARD, foreground=INK, indicatorbackground=CARD,
                     indicatorforeground="#ffffff", indicatormargin=(0, 0, px(6), 0), indicatorsize=px(13),
                     upperbordercolor=AXIS, lowerbordercolor=AXIS)

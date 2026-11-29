@@ -17,7 +17,7 @@ from ..detector import emotion_scores
 from ..smoothing import ChangeCounter, EmotionSmoother, pick_label
 from ..video import VideoWorker
 from ..theme import px
-from .widgets import BarList, Card, ImageView, Legend, StatTile, Timeline, labeled_scale, rows_to_show
+from .widgets import BarList, Card, FlowRow, ImageView, Legend, StatTile, Timeline, labeled_scale, rows_to_show
 
 TIMELINE_SECONDS = 30  # how far back the timeline looks
 PANEL_REFRESH_SECONDS = 0.12  # the side panel is redrawn about 8 times per second
@@ -63,28 +63,30 @@ class LiveTab(ttk.Frame):
 
         controls = Card(self, padding=10)
         controls.grid(row=2, column=0, sticky="ew", pady=(px(10), 0))
-        row = ttk.Frame(controls.body, style="Card.TFrame")
+        # Both rows wrap in a narrow window, so no button is ever cut off.
+        row = FlowRow(controls.body)
         row.pack(fill="x")
-        ttk.Label(row, text="Camera", style="Card.TLabel").pack(side="left")
-        ttk.Combobox(row, textvariable=self.camera, values=["0", "1", "2", "3"], width=12).pack(side="left", padx=(px(8), px(10)))
-        self.start_button = ttk.Button(row, text="Start camera", style="Accent.TButton", command=self.toggle)
-        self.start_button.pack(side="left")
-        self.snapshot_button = ttk.Button(row, text="Save snapshot", command=self.save_snapshot, state="disabled")
-        self.snapshot_button.pack(side="left", padx=(px(8), 0))
-        self.log_button = ttk.Button(row, text="Save session log…", command=self.save_log, state="disabled")
-        self.log_button.pack(side="left", padx=(px(8), 0))
+        camera = ttk.Frame(row, style="Card.TFrame")
+        ttk.Label(camera, text="Camera", style="Card.TLabel").pack(side="left")
+        ttk.Combobox(camera, textvariable=self.camera, values=["0", "1", "2", "3"], width=12).pack(
+            side="left", padx=(px(8), 0))
+        row.add(camera)
+        self.start_button = row.add(ttk.Button(row, text="Start camera", style="Accent.TButton", command=self.toggle),
+                                    gap=10)
+        self.snapshot_button = row.add(ttk.Button(row, text="Save snapshot", command=self.save_snapshot,
+                                                  state="disabled"))
+        self.log_button = row.add(ttk.Button(row, text="Save session log…", command=self.save_log, state="disabled"))
 
-        options = ttk.Frame(controls.body, style="Card.TFrame")
+        options = FlowRow(controls.body, gap=10)
         options.pack(fill="x", pady=(px(10), 0))
-        labeled_scale(options, "Confidence threshold", self.app.confidence, 0.05, 0.95, lambda v: f"{v:.0%}",
-                      width=110).pack(side="left")
-        labeled_scale(options, "Average over", self.smoothing_seconds, 0.0, 3.0, lambda v: f"{v:.1f} s",
-                      width=110).pack(side="left", padx=(px(10), 0))
+        options.add(labeled_scale(options, "Confidence threshold", self.app.confidence, 0.05, 0.95,
+                                  lambda v: f"{v:.0%}", width=110))
+        options.add(labeled_scale(options, "Average over", self.smoothing_seconds, 0.0, 3.0, lambda v: f"{v:.1f} s",
+                                  width=110))
         # The model was trained on close-up faces: zooming in helps at a normal sitting distance.
-        labeled_scale(options, "Zoom", self.zoom, 1.0, 3.0, lambda v: f"{v:.1f}×", width=90).pack(
-            side="left", padx=(px(10), 0))
-        ttk.Checkbutton(options, text="One box per face", variable=self.app.one_box).pack(side="left", padx=(px(8), 0))
-        ttk.Checkbutton(options, text="Mirror", variable=self.mirror).pack(side="left", padx=(px(12), 0))
+        options.add(labeled_scale(options, "Zoom", self.zoom, 1.0, 3.0, lambda v: f"{v:.1f}×", width=90))
+        options.add(ttk.Checkbutton(options, text="One box per face", variable=self.app.one_box), gap=8)
+        options.add(ttk.Checkbutton(options, text="Mirror", variable=self.mirror), gap=12)
 
         side = ttk.Frame(self, width=px(350))
         side.grid(row=0, column=1, rowspan=3, sticky="ns", padx=(px(12), 0))

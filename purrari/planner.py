@@ -17,6 +17,7 @@ can be changed in the window. They are not taken from a psychology source.
 from __future__ import annotations
 
 import heapq
+import itertools
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -363,6 +364,28 @@ def rule_agent(state: InteractionState, settings: PlannerSettings) -> Recommenda
     if state.comfort == UNEASY:
         return Recommendation(ASK, "Rule 4: the person looks uneasy.")
     return Recommendation(CONTINUE, "Rule 5: the person looks at ease.")
+
+
+def describe_plan(actions: list[str]) -> str:
+    """A plan in one line, with repeated actions folded: wait → continue ×3."""
+    parts = []
+    for action, group in itertools.groupby(actions):
+        count = len(list(group))
+        parts.append(action if count == 1 else f"{action} ×{count}")
+    return " → ".join(parts)
+
+
+SEARCH_AGENT, RULE_AGENT = "uniform-cost search", "if-then rules"
+AGENTS = (SEARCH_AGENT, RULE_AGENT)
+
+
+def recommend(agent: str, state: InteractionState, settings: PlannerSettings) -> Recommendation:
+    """What the named agent would do in `state`."""
+    if agent == SEARCH_AGENT:
+        return search_agent(state, settings)
+    if agent == RULE_AGENT:
+        return rule_agent(state, settings)
+    raise ValueError(f"Unknown agent “{agent}”. Use “{SEARCH_AGENT}” or “{RULE_AGENT}”.")
 
 
 RULES_TEXT = (
