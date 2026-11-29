@@ -1,8 +1,9 @@
 """Action comparison tab: the two agents side by side, from a Coach session log.
 
-Open a log saved in the Coach tab. The tab shows how often uniform-cost search
-and the if-then rules chose the same action, where they differ, and how each one
-reached its action at every step. It also writes the action-comparison report.
+Open a log saved in the Coach tab. In it each agent runs its own exchange on the
+same camera input. The tab shows each agent's decisions next to the other's: how
+often they decided on the same action, where they differ, and how each one reached
+its action at every step. It also writes the action-comparison report.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from matplotlib.figure import Figure
 from .. import charts, coach_log, comparison, config
 from ..comparison import Comparison
 from ..theme import px
-from .coach_tab import AGENT_SHORT, DIFFER_BACKGROUND, title_of
+from ..planner import AGENTS
+from .coach_tab import DIFFER_BACKGROUND, agent_cells, agents_cell
 from .widgets import Card, FlowRow, StatTile, figure_canvas, reading_text, set_text
 
 HINT = "Open a session log saved in the Coach tab with “Save session log…”."
@@ -66,7 +68,8 @@ class CompareTab(ttk.Frame):
         flow = FlowRow(tiles.body, gap=34)
         flow.pack(fill="x")
         self.tiles = {}
-        for key, label, hero in [("same", "Agents choose the same action", True), ("compared", "Compared steps", False),
+        for key, label, hero in [("same", "Agents decide on the same action", True),
+                                 ("compared", "Compared steps", False),
                                  ("differ", "Agents differ", False), ("logged", "Logged steps", False),
                                  ("reference", "Match the reference actions", False)]:
             self.tiles[key] = flow.add(StatTile(flow, label, hero=hero))
@@ -78,17 +81,18 @@ class CompareTab(ttk.Frame):
         # --- every step, with how each agent decided on the right ---
         steps_page = ttk.Frame(book, style="Card.TFrame", padding=px(12))
         book.add(steps_page, text="Steps")
-        steps_page.columnconfigure(0, weight=5, uniform="steps")
-        steps_page.columnconfigure(1, weight=3, uniform="steps")
+        steps_page.columnconfigure(0, weight=13, uniform="steps")
+        steps_page.columnconfigure(1, weight=7, uniform="steps")
         steps_page.rowconfigure(0, weight=1)
         table = ttk.Frame(steps_page, style="Card.TFrame")
         table.grid(row=0, column=0, sticky="nsew")
-        columns = [("step", "Step", 48), ("exchange", "Exchange", 84), ("stage", "Stage", 102),
-                   ("emotion", "Emotion", 110), ("looks", "Looks", 64), ("person", "Person", 76),
-                   ("decided", "Decided by", 94), ("search", "Search agent", 116), ("rules", "If-then rules", 116),
-                   ("agents", "Agents", 68), ("reference", "Reference", 116)]
-        self.columns = [key for key, _, _ in columns]
-        self.table = ttk.Treeview(table, columns=self.columns, show="headings", selectmode="browse", height=6)
+        # Each agent has its own stage and action: after they differ, their exchanges are not at the same point.
+        columns = [("step", "Step", 48), ("exchange", "Exchange", 84), ("emotion", "Emotion", 110),
+                   ("looks", "Looks", 64), ("person", "Person", 76), ("search_stage", "Search stage", 106),
+                   ("search", "Search action", 116), ("rules_stage", "Rules stage", 106),
+                   ("rules", "Rules action", 116), ("agents", "Agents", 68)]
+        self.table = ttk.Treeview(table, columns=[key for key, _, _ in columns], show="headings",
+                                  selectmode="browse", height=6)
         for key, title, width in columns:
             self.table.heading(key, text=title, anchor="w")
             # Wide enough for the longest value, so a narrow window scrolls sideways and cuts nothing.
@@ -169,7 +173,7 @@ class CompareTab(ttk.Frame):
         self.tiles["same"].set(_percent(result.same.rate),
                                f"{result.same.matches} of {result.same.total} steps"
                                + (f"  ·  95% interval {low:.0%} to {high:.0%}" if result.same.total else ""))
-        self.tiles["compared"].set(str(len(result.both)), "with both agents logged")
+        self.tiles["compared"].set(str(len(result.both)), "both agents decided")
         self.tiles["differ"].set(str(len(result.differing)), "yellow rows")
         self.tiles["logged"].set(str(len(result.rows)),
                                  f"in {result.exchanges} exchange{'' if result.exchanges == 1 else 's'}")
@@ -180,26 +184,22 @@ class CompareTab(ttk.Frame):
         else:
             self.tiles["reference"].set("–", "no reference actions in the log")
         self.notes.configure(text="  ".join(result.warnings()) or
-                             "Both agents got the same state at every step. Select a step to see how each one decided.")
+                             "Each agent ran its own exchange on the same camera input. Select a step to see how "
+                             "each one decided.")
 
-        # The reference column is shown only for a log that has reference actions.
-        self.table.configure(displaycolumns=[key for key in self.columns if key != "reference" or result.reference])
         for index, row in enumerate(result.rows):
             item = str(index)
             self.rows[item] = row
-            differ = row["agents_differ"]
+            same = coach_log.same_action(row)
             emotion = f"{row['emotion']} {row['confidence']:.0%}" if row["emotion"] else "No face"
-            self.table.insert("", "end", iid=item, tags=("differ",) if differ else (), values=(
-                row["step"], row["exchange"], row["stage"].capitalize(), emotion, row["looks"].capitalize(),
-                row["person"].capitalize() or "–", AGENT_SHORT.get(row["decided_by"], "–"),
-                title_of(row["search_agent"]) if row["search_agent"] else coach_log.NOT_LOGGED,
-                title_of(row["rule_agent"]) if row["rule_agent"] else coach_log.NOT_LOGGED,
-                "–" if differ is None else ("Differ" if differ else "Same"),
-                title_of(row["reference"]) if row["reference"] else "–"))
+            cells = [cell for agent in AGENTS for cell in agent_cells(row["agents"][agent])]
+            self.table.insert("", "end", iid=item, tags=("differ",) if same is False else (), values=(
+                row["step"], row["exchange"], emotion, row["looks"].capitalize(), row["person"].capitalize() or "–",
+                *cells, agents_cell(same)))
         set_text(self.report, comparison.report_text(result, self.notes_of_log, self.source.name))
         charts.draw_cross_table(self.figure, result)
         self.canvas.draw_idle()
-        first = next((item for item, row in self.rows.items() if row["agents_differ"]), "0")
+        first = next((item for item, row in self.rows.items() if coach_log.same_action(row) is False), "0")
         self.table.selection_set(first)  # start on the first step where the agents differ
         self.table.see(first)
 

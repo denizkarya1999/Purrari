@@ -12,8 +12,8 @@ By [denizkarya1999](https://github.com/denizkarya1999) · [personal website](htt
 
 | Tab | What you see |
 |---|---|
-| **Coach** | The webcam prototype of the interaction coach: the recommended action on screen, the plan and its cost, the interaction state, and **Continue** and **Stop** buttons for what the person says. A switch chooses the agent that decides, uniform-cost search or the if-then rules, and the other one is shown next to it. |
-| **Action comparison** | Reads a session log saved in the Coach tab and puts the two agents side by side: how often they chose the same action, where they differ, how each one reached its action at every step, and the action-comparison report. |
+| **Coach** | The webcam prototype of the interaction coach: the recommended action on screen, the plan and its cost, the interaction state, and **Continue** and **Stop** buttons for what the person says. Both agents, uniform-cost search and the if-then rules, decide at every step, each in its own exchange. A switch chooses whose advice is shown large. |
+| **Action comparison** | Reads a session log saved in the Coach tab and puts the two agents side by side: how each agent's own exchange went, how often they decided on the same action, where they differ, how each one reached its action at every step, and the action-comparison report. |
 | **Live camera** | Real-time detection on a webcam. The current emotion, the confidence for each of the seven emotions, a 30-second timeline, and session numbers: frames per second, camera-to-screen delay, model time. |
 | **Files** | Detection on images, folders of images and videos you choose. A table of the faces in each image, a summary over all files, a per-frame timeline for videos, CSV export and annotated images. |
 | **Evaluation** | Accuracy on a labeled test set: overall and per emotion with 95% confidence intervals, a confusion matrix, baselines, time per image, a browsable list of every error, and a written description of the experimental setting. |
@@ -115,45 +115,52 @@ The defaults (confidence 0.25, IoU 0.45) are the ones Ultralytics uses for the c
 
 The **Coach** tab is the webcam prototype: camera frame → emotion and confidence → interaction state → agent → one recommended action on screen. Press **Start coach**, sit close to the camera (or use **Zoom**), and use **Continue** and **Stop** to say what the person says.
 
-**Which agent decides.** The switch next to **Decided by** chooses between **Uniform-cost search** (the default) and **If-then rules**. The chosen agent's action is the one shown large and the one taken at each step. The other agent gets the same input and is shown below it for comparison, marked "same" or "differs". You can switch at any time, also in the middle of an exchange: the steps so far stay, and the table and the session log record which agent decided each step.
+**Both agents decide, each apart from the other.** Uniform-cost search and the if-then rules each run their own exchange. Both get the same camera input and the same **Continue** and **Stop** presses. At every step each agent decides in the state of its own exchange, and its own action is taken there. So after the agents differ, each one goes on from the state its own choice led to: one may still be at the greeting, with three questions asked, while the other has ended its exchange.
+
+- The switch next to **Advice from** chooses whose advice is shown large: **Uniform-cost search** (the default) or **If-then rules**. The state card shows that agent's exchange. The other agent is shown below it, marked "same" or "differs". Switching changes what is on screen, not what the agents do.
+- The steps table has, for each agent, the stage of its own exchange and its action.
+- When one agent's exchange is over, the other goes on. The steps stop when both are over. **Restart exchange** starts a new exchange for both.
 
 **Logging the actions.** Two options, **Log the actions of** *Uniform-cost search* and *If-then rules*, choose whose actions are written down. Both are on at the start.
 
-- An agent that is switched off shows "not logged" in the steps table and in the saved log, from the next step on. Steps already written stay as they are.
-- The action taken is the action of the agent that decided, so it is "not logged" too when that agent is switched off.
-- The two agents are compared only at steps where both are logged.
-- With both options off, steps are still taken but nothing is written. Step numbers keep counting, so a gap in the numbers shows steps that were not logged.
+- An agent that is switched off shows "not logged" in the steps table and in the saved log, from the next step on. Steps already written stay as they are. It still runs its exchange.
+- The two agents are compared only at steps where both are logged and both decided on an action.
+- A step at which no logged agent decided on an action is not written. Step numbers keep counting, so a gap in the numbers shows steps that were not logged.
 
-**Save session log…** (after **Stop coach**) asks where to put the log and writes it as a text file (`.txt`). The file starts with the model, the settings, the counts, the timing and a description of how each agent decides. Then it has one block for every logged step: the state, what each agent recommended and how it got there, and the action taken. This is the file the **Action comparison** tab reads. A block looks like this (the values are only an example):
+**Save session log…** (after **Stop coach**) asks where to put the log and writes it as a text file (`.txt`). The file starts with the model, the settings, the counts, the timing and a description of how each agent decides. Then it has one block for every logged step: what the camera showed, and then each agent apart from the other, with the state of its own exchange, the action it decided on and how it got there. This is the file the **Action comparison** tab reads. A block looks like this (the values are only an example):
 
 ```
-Step 2 | exchange 1 | 2.5 s | timer
-  Stage: greeting
+Step 3 | exchange 1 | 3.0 s | timer
   Emotion: Fear 62%, looks uneasy
   Person said: nothing
-  Questions without an answer: 1, waits since the last one: 0
   Uniform-cost search: wait
+    Stage: greeting
+    Questions without an answer: 1, waits since the last one: 1
     Plan: wait (1) > continue (1) x3 = cost 4
     Cheapest plan by first action: wait 4 | ask permission 7 | continue not allowed | end 8
     Reason: A question is waiting for an answer. Asking again now would cost more than waiting.
     States expanded: 21
   If-then rules: ask permission
+    Stage: greeting
+    Questions without an answer: 2, waits since the last one: 0
     Rule 1, Stop was pressed: no
     Rule 2, Continue was pressed: no
     Rule 3, the expression is unclear: no
     Rule 4, the person looks uneasy: yes, so ask permission
   Agents: differ
-  Decided by: uniform-cost search
-  Action taken: wait
+  On screen: uniform-cost search
   Camera to advice: 62 ms
 ```
 
+In this example the search asked once and is waiting, while the rules have already asked twice: the two exchanges are no longer in the same state. When an action ends an agent's exchange, a line `Its exchange after this action: ended` (or `finished`, when every stage is done) follows. At later steps that agent's line reads `exchange ended` while the other agent goes on.
+
 How to read the lines under each agent:
 
+- **Stage** and **Questions without an answer** are the state of that agent's own exchange when it decided.
 - **Uniform-cost search.** *Plan* is the cheapest sequence of actions from this state to the goal, with the cost of each action in brackets. *Cheapest plan by first action* is the cost of the best plan that starts with each of the four actions, so it shows by how much the chosen action won. *States expanded* is how many states the search took off its queue.
 - **If-then rules.** Every rule that was tried, in order, up to the first one that held.
 
-The exchange moves in steps (every 3 seconds by default, or with **Step now**). At each step the action of the deciding agent counts as taken. A press on Continue or Stop is a step of its own, at once.
+The exchange moves in steps (every 3 seconds by default, or with **Step now**). At each step every agent's own action counts as taken in its own exchange. A press on Continue or Stop is a step of its own, at once, for both agents.
 
 **State.** What both agents may use:
 
@@ -173,7 +180,7 @@ The exchange moves in steps (every 3 seconds by default, or with **Step now**). 
 - *What the plan assumes.* A question is answered on the next wait while it is fresh, an unclear expression clears up after a wait, and a person who was allowed to go on stays at ease. When the camera or a button shows something else, the agent plans again.
 - *Ties.* Between plans of equal cost, the one with the gentler first action wins: wait, ask, continue, end.
 
-With the default costs this gives: an uneasy face at the greeting → ask permission; still uneasy and no answer → wait (asking again costs more); still no answer after two waits → ask once more; again no answer → end. The **Why** panel shows the comparison the search made: the cost of the cheapest plan for each possible first action. It stays on screen, headed "Search agent, for comparison", when the if-then rules decide.
+With the default costs this gives: an uneasy face at the greeting → ask permission; still uneasy and no answer → wait (asking again costs more); still no answer after two waits → ask once more; again no answer → end. The **Why** panel shows the comparison the search made: the cost of the cheapest plan for each possible first action. It stays on screen, headed "Search agent, in its own exchange", when the advice of the if-then rules is shown.
 
 **If-then rules (the baseline).** The same input, no look-ahead and no memory of what was already done:
 
@@ -191,31 +198,34 @@ Because the rules have no memory, an exchange they decide never ends on its own 
 
 ## Action comparison
 
-The **Action comparison** tab compares the two agents on the steps of a Coach session. **Open log…** takes a session log saved with **Save session log…**. Log the actions of both agents in the Coach tab: a step with one agent only is listed but not compared.
+The **Action comparison** tab puts the two agents side by side over the steps of a Coach session. **Open log…** takes a session log saved with **Save session log…**. Log the actions of both agents in the Coach tab: a step at which only one agent decided is listed but not compared.
 
-- **Steps.** Every logged step with the action of each agent. Rows where the agents differ are yellow. Select a step to read how each agent reached its action, as it stands in the log.
+- **Steps.** Every logged step with, for each agent, the stage of its own exchange and its action. Rows where the agents differ are yellow. Select a step to read how each agent reached its action, as it stands in the log.
 - **Summary.** A table of the steps by the action of each agent (rows: uniform-cost search, columns: if-then rules), and the written report.
 - **Save report…** writes the report and the numbers behind it to a folder you choose.
 
 ### How the comparison is made
 
-- **Same input.** Both agents get the same state at every step, so each step is a fair pair.
-- **Same action.** The share of compared steps where both agents chose the same action, with a Wilson 95% interval. The interval treats the steps as independent, which the steps of one exchange are not, so it is a rough guide.
-- **Where they agree.** The same share by how the person looks and by stage, how often each agent chose each action, and which rule decided for the if-then rules.
-- **Only the steps that happened.** After the agents differ, the exchange goes on with the action of the agent that decided. The other agent is never seen in the states its own choice would have led to. To see both agents carry an exchange through, run it once with each agent deciding.
+- **Same input, separate exchanges.** Both agents get the same camera input and the same presses. Each decides in the state of its own exchange, and its own action is taken there.
+- **Each agent's own exchange.** For every exchange and agent: the actions it took in order, how many of each, the stage it reached, and whether its exchange ended, finished or was still going at the last logged step.
+- **Same action.** The share of compared steps at which both agents decided on the same action, with a Wilson 95% interval. A step is compared when both agents decided on an action at it. After the agents differ they may stand in different states, so this is a comparison at the same moment, not in the same state. The interval treats the steps as independent, which the steps of one exchange are not, so it is a rough guide.
+- **What each agent chose.** How often each agent chose each action, the same-action share by how the person looks, and which rule decided for the if-then rules.
+- **One person, one advice on screen.** The person in front of the camera saw the advice of one agent only (the line `On screen` in the log). The exchange of the other agent assumes the person would have looked and pressed the same.
 
-The tab warns when no step has both agents, when steps with one agent only are left out, and when fewer than 30 steps were compared.
+The tab warns when at no step both agents decided, when steps with one agent only are left out, and when fewer than 30 steps were compared.
 
 ### Reference actions (optional)
 
-To score the agents against a rubric, add a `Reference action:` line to steps of the log in a text editor, indented like the other lines of the step:
+To score an agent against a rubric, add a `Reference action:` line under that agent in the log with a text editor, indented like its other lines:
 
 ```
-  Action taken: wait
-  Reference action: wait
+  Uniform-cost search: wait
+    Stage: greeting
+    Questions without an answer: 1, waits since the last one: 1
+    Reference action: wait
 ```
 
-The value is `wait`, `ask permission`, `continue` or `end`. The tab then also shows how often each agent matches the reference action, with a Wilson 95% interval, and an exact McNemar test on the steps where exactly one agent matches. Agreement measures the match with the rubric you chose, not clinical validity, so name the rubric and its source wherever you report these numbers.
+The value is `wait`, `ask permission`, `continue` or `end`. Each agent has its own reference action, because after the agents differ the right action can differ too. The tab then also shows how often each agent matches its reference action, with a Wilson 95% interval, and an exact McNemar test on the steps where exactly one agent matches. Agreement measures the match with the rubric you chose, not clinical validity, so name the rubric and its source wherever you report these numbers.
 
 ## Saved files
 
@@ -230,11 +240,11 @@ Everything is saved only when you ask for it, by default under `outputs/`.
 | | `confusion_matrix.png`, `accuracy_per_emotion.png` | The two charts at print resolution |
 | | `experimental_setting.txt` | The description shown in the window |
 | | `test_set_comparison.csv`, `test_set_comparison.png` | The two test sets side by side (only when both are known) |
-| Action comparison | `action_comparison_report.md` | The report: how often the agents chose the same action, where they differ and how each one decided there, every step, the method |
+| Action comparison | `action_comparison_report.md` | The report: each agent's own exchange, how often the agents decided on the same action, where they differ and how each one decided there, every step, the method |
 | | `summary.json`, `steps.csv` | The numbers behind it, and one row per logged step |
 | | `actions_of_both_agents.png` | The table of steps by the action of each agent, at print resolution |
 | | `session_log.txt` | A copy of the log that was compared |
-| Coach | Session log, a `.txt` file in a place you choose | The settings and how each agent decides, then for every logged step: the state, the action of each agent you chose to log and how it was reached, which agent decided, the action taken, the delay |
+| Coach | Session log, a `.txt` file in a place you choose | The settings and how each agent decides, then for every logged step: what the camera showed, and for each agent you chose to log the state of its own exchange, its action and how it was reached; whose advice was on screen; the delay |
 | Files | CSV of all faces, annotated images | |
 | Live camera | Snapshot, session log (one row per frame) | |
 | Training results | Training curves as PNG | |
@@ -267,13 +277,13 @@ tools/make_icon.py       Draws the application icon
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, an exchange decided by each agent, how each agent reports its decision, the session log with one or both agents logged, reading a log back exactly as it was written, and the action comparison with its report files.
+The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, the exchange each agent runs on its own decisions, the two exchanges drifting apart after the agents differ, how each agent reports its decision, the session log with one or both agents logged, reading a log back exactly as it was written, and the action comparison with its report files.
 
 ## Limits
 
 - **Close-up faces.** The emotion model was trained on portraits in which the face fills most of the picture. In a quick check it found a frontal face that filled about 40% or more of the picture's height and missed it at 30% or less. Sit close to the camera or raise **Zoom** (it keeps the middle of the frame), and expect "no face" on wide photos.
 - **The coach is a prototype.** One person, short exchanges, on a PC webcam. Its emotion groups and costs are placeholders until a rubric sets them, and a facial expression is not a reliable measure of what a person feels. Do not use it to make decisions about people.
-- **Steps, not actions.** Nothing checks that the recommended action was really carried out. In the Coach tab the action of the agent that decides simply counts as taken at each step.
+- **Steps, not actions.** Nothing checks that the recommended action was really carried out. In the Coach tab each agent's action simply counts as taken in its own exchange at each step. The person sees the advice of one agent only, so the other agent's exchange assumes the person would have reacted the same.
 - The emotion colors are told apart by their labels as well as by color; some pairs are close for color-blind viewers, so every colored mark has its name next to it.
 - "Confidence per emotion" shows, for the main face, the highest confidence the model gave to each emotion among its overlapping boxes. These are detector confidences, not probabilities that add up to 100%.
 - A model with more than 12 classes gets tables but no confusion-matrix chart.

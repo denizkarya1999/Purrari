@@ -1,4 +1,4 @@
-"""Tests for the Coach's session log: what is written down for a step, and reading it back."""
+"""Tests for the Coach's session log: each agent's own exchange, what is written down, and reading it back."""
 
 import tempfile
 import unittest
@@ -6,78 +6,90 @@ from pathlib import Path
 
 from purrari import coach_log
 from purrari.planner import (
+    AGENTS,
     ASK,
+    CONTINUE,
     END,
     RULE_AGENT,
     SEARCH_AGENT,
     WAIT,
     InteractionState,
     Observation,
-    PlannerSettings,
     observe,
     rule_agent,
     search_agent,
 )
 
-S = PlannerSettings()
+from .sessions import S, session
+
 NOTES = ["Purrari coach session log", "Model: weights.pt", "How the if-then rules decide:", "  1. Stop was pressed: end."]
 
 
-def both_agents(state: InteractionState, emotion: str | None, confidence: float = 0.8, press: str = ""):
-    state = observe(state, Observation(emotion, confidence), press, S)
-    return state, search_agent(state, S), rule_agent(state, S)
+def actions(rows: list[dict], agent: str) -> list[str | None]:
+    return [coach_log.action_of(row, agent) for row in rows]
 
 
-def row_of(record: dict, state: InteractionState, step: int = 1, emotion: str = "Fear") -> dict:
-    """A whole logged step, as the Coach tab builds it."""
-    return {"exchange": 1, "step": step, "seconds": 3.4, "trigger": "timer", "stage": "greeting", "emotion": emotion,
-            "confidence": 0.8, "looks": state.comfort, "person": state.person,
-            "questions_unanswered": state.prompts, "waits_since_question": state.waited, **record,
-            "camera_to_advice_ms": 62.0, "reference": None}
+class EachAgentRunsItsOwnExchange(unittest.TestCase):
+    """Both agents see the same thing; each one's action is taken in its own exchange only."""
 
-
-class ActionRecord(unittest.TestCase):
     def setUp(self):
-        # A question was asked and the person still looks uneasy: the search waits, the rules ask again.
-        self.state, self.search, self.rules = both_agents(InteractionState(prompts=1), "fear")
+        # An uneasy person and nobody presses a button.
+        self.rows = session(["fear"] * 9)
 
-    def test_both_agents_logged(self):
-        record = coach_log.action_record(SEARCH_AGENT, self.search, self.rules)
-        self.assertEqual((record["search_agent"], record["rule_agent"]), (WAIT, ASK))
-        self.assertEqual(record["action_taken"], WAIT)
-        self.assertIs(record["agents_differ"], True)
-        self.assertTrue(record["search_trace"] and record["rules_trace"])
+    def test_each_agent_follows_its_own_decisions(self):
+        self.assertEqual(actions(self.rows, SEARCH_AGENT), [ASK, WAIT, WAIT, ASK, WAIT, WAIT, END, None, None])
+        self.assertEqual(actions(self.rows, RULE_AGENT), [ASK] * 9)
 
-    def test_the_action_taken_is_the_one_of_the_agent_that_decided(self):
-        self.assertEqual(coach_log.action_record(RULE_AGENT, self.search, self.rules)["action_taken"], ASK)
+    def test_the_exchanges_drift_apart_after_the_agents_differ(self):
+        def questions(agent):
+            return [row["agents"][agent]["questions_unanswered"] for row in self.rows[:7]]
 
-    def test_an_agent_that_is_not_logged_leaves_no_action_and_no_trace(self):
-        record = coach_log.action_record(SEARCH_AGENT, self.search, self.rules, log_rules=False)
-        self.assertEqual((record["search_agent"], record["action_taken"]), (WAIT, WAIT))
-        self.assertIsNone(record["rule_agent"])
-        self.assertEqual(record["rules_trace"], [])
-        self.assertIsNone(record["agents_differ"])  # nothing to compare with
+        self.assertEqual(questions(SEARCH_AGENT), [0, 1, 1, 1, 2, 2, 2])  # it asked twice and waited in between
+        self.assertEqual(questions(RULE_AGENT), [0, 1, 2, 3, 4, 5, 6])  # it asked at every step
+        self.assertEqual([row["agents"][SEARCH_AGENT]["waits_since_question"] for row in self.rows[:7]],
+                         [0, 0, 1, 2, 0, 1, 2])
 
-        record = coach_log.action_record(SEARCH_AGENT, self.search, self.rules, log_search=False)
-        self.assertEqual(record["rule_agent"], ASK)
-        self.assertEqual(record["search_trace"], [])
-        for key in ("search_agent", "action_taken", "agents_differ"):
-            self.assertIsNone(record[key], key)  # the action taken was the search agent's
+    def test_an_exchange_that_is_over_takes_no_more_actions_while_the_other_goes_on(self):
+        ended = self.rows[6]["agents"][SEARCH_AGENT]
+        self.assertEqual((ended["action"], ended["outcome"]), (END, coach_log.ENDED))
+        later = self.rows[7]["agents"][SEARCH_AGENT]
+        self.assertEqual((later["action"], later["outcome"], later["trace"]), (None, coach_log.ENDED, []))
+        self.assertEqual(self.rows[7]["agents"][RULE_AGENT]["outcome"], "")  # the rules never end on their own
 
-    def test_agents_that_agree(self):
-        _, search, rules = both_agents(InteractionState(), "Happy")
-        self.assertIs(coach_log.action_record(SEARCH_AGENT, search, rules)["agents_differ"], False)
+    def test_a_press_reaches_both_exchanges(self):
+        rows = session(["fear", "fear", ("fear", "continue"), "happy", "happy", "happy"])
+        self.assertEqual(actions(rows, SEARCH_AGENT), [ASK, WAIT, CONTINUE, CONTINUE, CONTINUE])
+        self.assertEqual(actions(rows, RULE_AGENT), [ASK, ASK, CONTINUE, CONTINUE, CONTINUE])
+        self.assertEqual([row["person"] for row in rows], ["", "", "continue", "", ""])
+        for agent in AGENTS:  # both went through every stage, so the steps stop there
+            self.assertEqual([row["agents"][agent]["stage"] for row in rows][2:], ["greeting", "conversation", "closing"])
+            self.assertEqual(rows[-1]["agents"][agent]["outcome"], coach_log.FINISHED)
 
-    def test_unknown_agent_is_refused(self):
-        with self.assertRaises(ValueError):
-            coach_log.action_record("coin toss", self.search, self.rules)
+        rows = session(["fear", (None, "stop"), "fear"])
+        self.assertEqual((actions(rows, SEARCH_AGENT), actions(rows, RULE_AGENT)), ([ASK, END], [ASK, END]))
+
+    def test_an_agent_that_is_not_logged_acts_all_the_same(self):
+        rows = session(["fear"] * 9, logged=(RULE_AGENT,))
+        self.assertTrue(all(row["agents"][SEARCH_AGENT] is None for row in rows))
+        self.assertEqual(actions(rows, RULE_AGENT), [ASK] * 9)
+        # The rules go on unseen after the search has ended, but a step with nothing to write is left out.
+        rows = session(["fear"] * 9, logged=(SEARCH_AGENT,))
+        self.assertEqual(actions(rows, SEARCH_AGENT), [ASK, WAIT, WAIT, ASK, WAIT, WAIT, END])
+        self.assertEqual(session(["fear"] * 3, logged=()), [])
+
+    def test_same_action_needs_an_action_of_both_agents(self):
+        self.assertEqual([coach_log.same_action(row) for row in self.rows],
+                         [True, False, False, True, False, False, False, None, None])
+        one_agent = session(["fear"] * 2, logged=(SEARCH_AGENT,))
+        self.assertEqual([coach_log.same_action(row) for row in one_agent], [None, None])
 
 
 class HowTheAgentsDecided(unittest.TestCase):
     """The lines under each agent say how it reached its action."""
 
     def setUp(self):
-        self.state, self.search, self.rules = both_agents(InteractionState(prompts=1), "fear")
+        state = observe(InteractionState(prompts=1), Observation("fear", 0.8), "", S)
+        self.search, self.rules = search_agent(state, S), rule_agent(state, S)
 
     def test_the_search_shows_its_plan_with_costs_and_the_other_first_actions(self):
         self.assertEqual(coach_log.search_trace(self.search), [
@@ -96,75 +108,72 @@ class HowTheAgentsDecided(unittest.TestCase):
         ])
 
     def test_a_press_decides_at_the_first_rule(self):
-        _, search, rules = both_agents(InteractionState(), None, press="stop")
-        self.assertEqual(coach_log.rules_trace(rules), ["Rule 1, Stop was pressed: yes, so end"])
-        self.assertEqual(coach_log.search_trace(search)[0], "Plan: end (1) = cost 1")
-
-    def test_a_finished_exchange_has_no_trace(self):
-        _, search, rules = both_agents(InteractionState(stage=len(S.stages)), "Happy")
-        self.assertIsNone(search.action)
-        self.assertEqual((coach_log.search_trace(search), coach_log.rules_trace(rules)), ([], []))
+        state = observe(InteractionState(), Observation(), "stop", S)
+        self.assertEqual(coach_log.rules_trace(rule_agent(state, S)), ["Rule 1, Stop was pressed: yes, so end"])
+        self.assertEqual(coach_log.search_trace(search_agent(state, S))[0], "Plan: end (1) = cost 1")
 
     def test_the_rule_that_decided_is_read_from_the_trace(self):
-        record = coach_log.action_record(SEARCH_AGENT, self.search, self.rules)
-        self.assertEqual(coach_log.rule_number(record), 4)
-        self.assertIsNone(coach_log.rule_number({"rules_trace": []}))
+        row = session(["fear"])[0]
+        self.assertEqual(coach_log.rule_number(row["agents"][RULE_AGENT]), 4)
+        self.assertIsNone(coach_log.rule_number(row["agents"][SEARCH_AGENT]))
+        self.assertIsNone(coach_log.rule_number(None))
 
 
 class TextLog(unittest.TestCase):
     def setUp(self):
-        self.state, self.search, self.rules = both_agents(InteractionState(prompts=1), "fear")
+        self.rows = session(["fear"] * 9)
 
-    def row(self, step: int = 1, **logged) -> dict:
-        return row_of(coach_log.action_record(SEARCH_AGENT, self.search, self.rules, **logged), self.state, step)
-
-    def test_a_step_with_both_agents(self):
-        self.assertEqual(coach_log.step_lines(self.row()), [
-            "Step 1 | exchange 1 | 3.4 s | timer",
-            "  Stage: greeting",
+    def test_a_step_has_each_agent_apart_with_its_own_exchange(self):
+        search = self.rows[2]["agents"][SEARCH_AGENT]
+        self.assertEqual(coach_log.step_lines(self.rows[2]), [
+            "Step 3 | exchange 1 | 3.0 s | timer",
             "  Emotion: Fear 80%, looks uneasy",
             "  Person said: nothing",
-            "  Questions without an answer: 1, waits since the last one: 0",
             "  Uniform-cost search: wait",
+            "    Stage: greeting",
+            "    Questions without an answer: 1, waits since the last one: 1",
             "    Plan: wait (1) > continue (1) x3 = cost 4",
             "    Cheapest plan by first action: wait 4 | ask permission 7 | continue not allowed | end 8",
             "    Reason: A question is waiting for an answer. Asking again now would cost more than waiting.",
-            f"    States expanded: {self.search.expanded}",
+            f"    {search['trace'][-1]}",
             "  If-then rules: ask permission",
+            "    Stage: greeting",
+            "    Questions without an answer: 2, waits since the last one: 0",
             "    Rule 1, Stop was pressed: no",
             "    Rule 2, Continue was pressed: no",
             "    Rule 3, the expression is unclear: no",
             "    Rule 4, the person looks uneasy: yes, so ask permission",
             "  Agents: differ",
-            "  Decided by: uniform-cost search",
-            "  Action taken: wait",
-            "  Camera to advice: 62 ms",
+            "  On screen: uniform-cost search",
+            "  Camera to advice: 60 ms",
         ])
 
+    def test_the_end_of_an_exchange_is_written_down(self):
+        lines = coach_log.step_lines(self.rows[6])
+        self.assertIn("  Uniform-cost search: end", lines)
+        self.assertIn("    Its exchange after this action: ended", lines)
+        lines = coach_log.step_lines(self.rows[7])
+        self.assertEqual(lines[3:5], ["  Uniform-cost search: exchange ended", "  If-then rules: ask permission"])
+        self.assertIn("  Agents: not compared", lines)
+
+        finished = session(["happy"] * 3)[-1]
+        self.assertEqual(coach_log.step_lines(finished).count("    Its exchange after this action: finished"), 2)
+
     def test_an_agent_that_is_not_logged_is_marked(self):
-        lines = coach_log.step_lines(self.row(log_rules=False))
+        lines = coach_log.step_lines(session(["fear"], logged=(SEARCH_AGENT,))[0])
         self.assertIn("  If-then rules: not logged", lines)
         self.assertIn("  Agents: not compared", lines)
-        self.assertIn("  Action taken: wait", lines)
         self.assertFalse(any(line.strip().startswith("Rule ") for line in lines))
 
-        lines = coach_log.step_lines(self.row(log_search=False))
-        self.assertIn("  Uniform-cost search: not logged", lines)
-        self.assertIn("  Action taken: not logged", lines)  # the search agent decided this step
-        self.assertFalse(any(line.strip().startswith("Plan:") for line in lines))
-
     def test_no_face_a_press_and_no_delay(self):
-        state, search, rules = both_agents(InteractionState(), None, press="stop")
-        row = {**row_of(coach_log.action_record(RULE_AGENT, search, rules), state, emotion=""),
-               "confidence": 0.0, "trigger": "Stop pressed", "camera_to_advice_ms": float("nan")}
+        row = {**session([(None, "stop")], on_screen=RULE_AGENT)[0], "camera_to_advice_ms": float("nan")}
         lines = coach_log.step_lines(row)
-        self.assertEqual(lines[0], "Step 1 | exchange 1 | 3.4 s | Stop pressed")
-        self.assertIn("  Emotion: no face, looks unsure", lines)
-        self.assertIn("  Person said: stop", lines)
-        self.assertEqual(lines[-3:], ["  Agents: same", "  Decided by: if-then rules", "  Action taken: end"])
+        self.assertEqual(lines[:3], ["Step 1 | exchange 1 | 1.0 s | Stop pressed", "  Emotion: no face, looks unsure",
+                                     "  Person said: stop"])
+        self.assertEqual(lines[-2:], ["  Agents: same", "  On screen: if-then rules"])
 
     def test_the_log_is_the_notes_then_the_steps(self):
-        text = coach_log.log_text([self.row(1), self.row(2)], NOTES)
+        text = coach_log.log_text(self.rows[:2], NOTES)
         blocks = text.split("\n\n")
         self.assertEqual(blocks[0], "\n".join(NOTES))
         self.assertEqual(len(blocks), 3)
@@ -182,13 +191,11 @@ class ReadingALog(unittest.TestCase):
     """The Action comparison tab reads the file the Coach tab wrote."""
 
     def setUp(self):
-        state, search, rules = both_agents(InteractionState(prompts=1), "fear")
-        differ = row_of(coach_log.action_record(SEARCH_AGENT, search, rules), state, 1)
-        one_agent = row_of(coach_log.action_record(SEARCH_AGENT, search, rules, log_search=False), state, 2)
-        state, search, rules = both_agents(InteractionState(), None, press="stop")
-        stopped = {**row_of(coach_log.action_record(RULE_AGENT, search, rules), state, 4, emotion=""),
-                   "confidence": 0.0, "trigger": "Stop pressed", "camera_to_advice_ms": None, "exchange": 2}
-        self.rows = [differ, one_agent, stopped]
+        self.rows = (session(["fear"] * 9)  # the search ends its exchange, the rules go on
+                     + session(["fear", (None, "stop")], logged=(RULE_AGENT,), exchange=2, first_step=10,
+                               on_screen=RULE_AGENT)
+                     + session(["happy"] * 3, exchange=3, first_step=12))
+        self.rows[-1]["camera_to_advice_ms"] = None
         self.text = coach_log.log_text(self.rows, NOTES)
 
     def test_what_was_written_is_read_back_unchanged(self):
@@ -205,26 +212,30 @@ class ReadingALog(unittest.TestCase):
             (Path(folder) / "picture.txt").write_bytes(b"\xff\xd8\xff\xe0 not text")
             with self.assertRaisesRegex(ValueError, "not a text file"):
                 coach_log.read_log(Path(folder) / "picture.txt")
+            with self.assertRaisesRegex(ValueError, "no such file"):
+                coach_log.read_log(Path(folder) / "missing.txt")
 
-    def test_a_reference_action_added_by_hand_is_read(self):
-        marked = self.text.replace("  Action taken: wait\n", "  Action taken: wait\n  reference action: Wait.\n")
+    def test_a_reference_action_added_by_hand_belongs_to_the_agent_it_stands_under(self):
+        rule_4 = "    Rule 4, the person looks uneasy: yes, so ask permission\n"
+        marked = self.text.replace(rule_4, rule_4 + "    reference action: Wait.\n", 1)
         _, rows = coach_log.parse_log(marked)
-        self.assertEqual([row["reference"] for row in rows], [WAIT, None, None])
-        self.assertIn("  Reference action: wait", coach_log.step_lines(rows[0]))
-
-    def test_whether_the_agents_differ_follows_the_two_actions(self):
-        edited = self.text.replace("  If-then rules: ask permission\n", "  If-then rules: wait\n", 1)
-        _, rows = coach_log.parse_log(edited)
-        self.assertIs(rows[0]["agents_differ"], False)  # the “Agents:” line is not trusted
-        self.assertIsNone(rows[1]["agents_differ"])
-        self.assertEqual(rows[2]["action_taken"], END)
+        self.assertEqual(rows[0]["agents"][RULE_AGENT]["reference"], WAIT)
+        self.assertIsNone(rows[0]["agents"][SEARCH_AGENT]["reference"])
+        self.assertIsNone(rows[1]["agents"][RULE_AGENT]["reference"])
+        self.assertIn("    Reference action: wait", coach_log.step_lines(rows[0]))
+        self.assertEqual(rows[0]["agents"][RULE_AGENT]["trace"], self.rows[0]["agents"][RULE_AGENT]["trace"])
 
     def test_a_line_that_cannot_be_read_is_named_by_its_number(self):
-        number = self.text.splitlines().index("  Action taken: wait") + 1
-        for bad, message in [("  Action taken: dance", "not an action"), ("  Mood: fine", "unknown entry"),
+        number = self.text.splitlines().index("  Uniform-cost search: wait") + 1
+        for bad, message in [("  Uniform-cost search: dance", "not an action"), ("  Mood: fine", "unknown entry"),
                              ("  no colon here", "expected")]:
             with self.assertRaisesRegex(ValueError, f"^Line {number}: .*{message}"):
-                coach_log.parse_log(self.text.replace("  Action taken: wait", bad, 1))
+                coach_log.parse_log(self.text.replace("  Uniform-cost search: wait", bad, 1))
+
+    def test_a_log_of_an_older_version_is_refused_with_a_reason(self):
+        old = "Old log\n\nStep 1 | exchange 1 | 2.0 s | timer\n  Stage: greeting\n  Decided by: if-then rules\n"
+        with self.assertRaisesRegex(ValueError, "Line 4: unknown entry “Stage”. A log saved by an older version"):
+            coach_log.parse_log(old)
 
     def test_a_file_without_steps_is_refused(self):
         with self.assertRaisesRegex(ValueError, "No steps found"):
