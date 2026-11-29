@@ -17,6 +17,7 @@ By [denizkarya1999](https://github.com/denizkarya1999) · [personal website](htt
 | **Live YOLOv26m Inference** | Real-time detection on a webcam. The current emotion, the confidence for each of the seven emotions, a 30-second timeline, and session numbers: frames per second, camera-to-screen delay, model time. |
 | **Local File Inference with Actions** | Detection on images, folders of images and videos you choose. For a video, both agents decide on an action at every step, and the steps are saved as a text file like the Coach's. Also a table of the faces in each image, a summary over all files, a per-frame timeline for videos, CSV export and annotated images. |
 | **Local Inference with YOLOv26m** | Runs the model on several photos at once, or on a labeled test set. Every photo is shown with the boxes the model drew, and next to it the results for that photo: each face with its emotion, confidence and box size, the confidence for each of the seven emotions, and the time. For photos with labels also the accuracy, overall and per emotion with 95% confidence intervals, a confusion matrix, baselines, time per image, and a written description of the experimental setting. |
+| **About** | The version, what the application was developed for, the developer and the release date. |
 
 The window opens on the **Coach** tab. The tab titles write the model's name as YOLOv26m; it is the medium model of Ultralytics YOLO26.
 
@@ -32,6 +33,7 @@ The window is dark. Charts that are saved with a report are light, because a rep
 | ![Live YOLOv26m Inference tab](Screenshots/live_yolov26m_inference.png) **Live YOLOv26m Inference** | ![Local File Inference with Actions tab with a video](Screenshots/local_file_inference_with_actions.png) **Local File Inference with Actions**, a video |
 | ![Local Inference with YOLOv26m tab with chosen photos](Screenshots/local_inference_with_yolov26m.png) **Local Inference with YOLOv26m**, chosen photos | ![Local File Inference with Actions tab with images](Screenshots/local_file_inference_images.png) **Local File Inference with Actions**, images |
 | ![Summary page of the Action comparison tab](Screenshots/action_comparison_summary.png) **Action comparison**, the summary | ![Planner settings dialog](Screenshots/planner_settings.png) **Planner settings** |
+| ![About tab](Screenshots/about.png) **About** | |
 
 The camera in the Coach and Live screenshots is a clip of these drawings (`--camera` takes a video file), and the session shown is short, so the numbers of the action comparison are an example of the layout and not a result.
 

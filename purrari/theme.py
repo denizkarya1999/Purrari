@@ -281,14 +281,15 @@ def setup_tk(root) -> None:
 
     # --- tabs and tables ---
     style.configure("TNotebook", background=PAGE, borderwidth=0, tabmargins=(px(12), px(6), px(12), 0))
-    style.configure("TNotebook.Tab", padding=(px(18), px(8)), background=PAGE, foreground=INK_2, font=FONTS["bold"],
+    # Narrow enough for all six titles to fit side by side in the smallest window.
+    style.configure("TNotebook.Tab", padding=(px(15), px(8)), background=PAGE, foreground=INK_2, font=FONTS["bold"],
                     bordercolor=BORDER)
     style.map(
         "TNotebook.Tab",
         background=[("selected", CARD), ("active", CARD)],
         foreground=[("selected", INK)],
         lightcolor=[("selected", CARD), ("active", CARD)],
-        padding=[("selected", (px(18), px(8)))],
+        padding=[("selected", (px(15), px(8)))],
         expand=[("selected", (0, 0, 0, 0))],
     )
     style.configure(

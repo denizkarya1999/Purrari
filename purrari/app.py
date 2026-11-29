@@ -59,6 +59,7 @@ class PurrariApp(tk.Tk):
 
     def _build(self) -> None:
         # Imported here so the window classes can refer back to this module.
+        from .ui.about_tab import AboutTab
         from .ui.coach_tab import CoachTab
         from .ui.compare_tab import CompareTab
         from .ui.evaluation_tab import EvaluationTab
@@ -100,14 +101,16 @@ class PurrariApp(tk.Tk):
         self.live = LiveTab(self.tabs, self)
         self.files = FilesTab(self.tabs, self)
         self.evaluation = EvaluationTab(self.tabs, self)
+        self.about = AboutTab(self.tabs, self)
         # The coach and its comparison come first: they are what the project is about.
         self.tabs.add(self.coach, text="Coach")
         self.tabs.add(self.compare, text="Action comparison")
         self.tabs.add(self.live, text="Live YOLOv26m Inference")
         self.tabs.add(self.files, text="Local File Inference with Actions")
         self.tabs.add(self.evaluation, text="Local Inference with YOLOv26m")
+        self.tabs.add(self.about, text="About")
         self.tabs.select(self.coach)  # the window opens on the Coach
-        self.pages = [self.coach, self.compare, self.live, self.files, self.evaluation]
+        self.pages = [self.coach, self.compare, self.live, self.files, self.evaluation, self.about]
         if self._planner_settings_problem:  # a setting that is silently ignored would change results unnoticed
             self.after(600, lambda: messagebox.showwarning(config.APP_NAME, self._planner_settings_problem))
 

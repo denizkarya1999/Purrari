@@ -3,6 +3,14 @@
 from pathlib import Path
 
 APP_NAME = "Purrari Face-Based Emotion Detection"
+VERSION = "1.0"
+# The About tab shows these lines as they stand.
+ABOUT_LINES = (
+    f"Version {VERSION}",
+    "Developed for CIS 579 - Artificial Intelligence",
+    "Developer: Deniz K. Acikbas",
+    "Release Date: November 29th 2026",
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT / "models"    # put the trained weights here
