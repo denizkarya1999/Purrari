@@ -117,6 +117,23 @@ The **Coach** tab is the webcam prototype: camera frame → emotion and confiden
 
 **Which agent decides.** The switch next to **Decided by** chooses between **Uniform-cost search** (the default) and **If-then rules**. The chosen agent's action is the one shown large and the one taken at each step. The other agent gets the same input and is shown below it for comparison, marked "same" or "differs". You can switch at any time, also in the middle of an exchange: the steps so far stay, and the table and the session log record which agent decided each step.
 
+**Logging the actions.** Two options, **Log the actions of** *Uniform-cost search* and *If-then rules*, choose whose actions are written down. Both are on at the start.
+
+- An agent that is switched off shows "not logged" in the steps table and in the saved log, from the next step on. Steps already written stay as they are.
+- The action taken is the action of the agent that decided, so it is "not logged" too when that agent is switched off.
+- The two agents are compared only at steps where both are logged.
+- With both options off, steps are still taken but nothing is written. Step numbers keep counting, so a gap in the numbers shows steps that were not logged.
+
+**Save session log…** (after **Stop coach**) asks where to put the log and writes it as a text file (`.txt`). The file starts with the model, the settings, the counts and the timing, and then has a few lines for every logged step, in this form (the values are only an example):
+
+```
+Step 3 | exchange 1 | 4.7 s | timer
+  State: greeting stage, Fear 62% (looks uneasy), the person said nothing, 1 question without an answer, 1 wait since the last one.
+  Uniform-cost search: wait. Plan: wait > continue x3, cost 4.
+  If-then rules: ask permission (differs from the search).
+  Decided by uniform-cost search. Action taken: wait. Camera to advice: 63 ms.
+```
+
 The exchange moves in steps (every 3 seconds by default, or with **Step now**). At each step the action of the deciding agent counts as taken. A press on Continue or Stop is a step of its own, at once.
 
 **State.** What both agents may use:
@@ -202,7 +219,7 @@ Everything is saved only when you ask for it, by default under `outputs/`.
 | | `summary.json`, `steps.csv`, `by_reference_action.csv` | The numbers behind it |
 | | `agreement.png` | The agreement chart at print resolution |
 | | `scenarios.yaml`, `planner_settings.json` | The exact scenarios and settings that were compared |
-| Coach | Session log (one row per step) | Stage, emotion, which agent decided, the action taken, both agents' actions, the plan and its cost, the delay |
+| Coach | Session log, a `.txt` file in a place you choose | For every logged step: stage, emotion, which agent decided, the action taken, the actions of the agents you chose to log, the plan and its cost, the delay |
 | Files | CSV of all faces, annotated images | |
 | Live camera | Snapshot, session log (one row per frame) | |
 | Training results | Training curves as PNG | |
@@ -216,6 +233,7 @@ purrari/
 ├── detector.py          Ultralytics wrapper: detections, per-emotion scores
 ├── evaluation.py        Test-set loading, matching, metrics, report files
 ├── planner.py           Interaction state, uniform-cost search, if-then rules
+├── coach_log.py         What the Coach writes down for a step, and its text log
 ├── scenarios.py         Scripted scenarios, action comparison and its report
 ├── smoothing.py         Averaging over time, label-change counter
 ├── training_log.py      Training history from the weights file or results.csv
@@ -235,7 +253,7 @@ tools/make_icon.py       Draws the application icon
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, an exchange decided by each agent, and the action comparison with its report files.
+The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, an exchange decided by each agent, the Coach's text log with one or both agents logged, and the action comparison with its report files.
 
 ## Limits
 

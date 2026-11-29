@@ -9,11 +9,15 @@ Continue and Stop buttons stand for what the person says.
 The exchange moves in steps. At every step the action of the deciding agent
 counts as taken: "continue" moves to the next stage, "ask permission" leaves a
 question open, and so on. A press on Continue or Stop is a step of its own, at once.
+
+Two options choose whose actions are written down: the search agent's, the
+rules', both (the default) or neither. They change the steps table and the saved
+session log, not the exchange itself. The log is saved as a text file, in a
+place the user chooses.
 """
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 import queue
@@ -21,11 +25,12 @@ import time
 import tkinter as tk
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 
-from .. import config, drawing, planner, theme
+from .. import coach_log, config, drawing, planner, theme
 from ..detector import emotion_scores
 from ..planner import InteractionState, Observation
 from ..smoothing import EmotionSmoother, pick_label
@@ -40,6 +45,10 @@ AGENT_TITLES = {planner.SEARCH_AGENT: "Uniform-cost search", planner.RULE_AGENT:
 AGENT_SHORT = {planner.SEARCH_AGENT: "Search", planner.RULE_AGENT: "Rules"}
 AGENT_NOW_DECIDES = {planner.SEARCH_AGENT: "Uniform-cost search now decides the steps.",
                      planner.RULE_AGENT: "The if-then rules now decide the steps."}
+AGENT_NOT_LOGGED = {planner.SEARCH_AGENT: "The actions of uniform-cost search are not logged from now on.",
+                    planner.RULE_AGENT: "The actions of the if-then rules are not logged from now on."}
+AGENT_LOGGED = {planner.SEARCH_AGENT: "The actions of uniform-cost search are logged from now on.",
+                planner.RULE_AGENT: "The actions of the if-then rules are logged from now on."}
 DIFFER_BACKGROUND = "#fdf3d8"
 
 
@@ -59,17 +68,22 @@ class CoachTab(ttk.Frame):
         self.smoothing_seconds = tk.DoubleVar(value=config.DEFAULT_SMOOTHING_SECONDS)
         self.auto = tk.BooleanVar(value=True)
         self.agent = tk.StringVar(value=planner.SEARCH_AGENT)  # the agent whose action is taken at each step
+        # Whose actions are written to the steps table and the session log.
+        self.logged = {agent: tk.BooleanVar(value=True) for agent in planner.AGENTS}
         self.step_seconds = tk.DoubleVar(value=config.DEFAULT_STEP_SECONDS)
         self.smoother: EmotionSmoother | None = None
         self.class_names: list[str] = []
         self.last_image = None
         self.log: list[dict] = []
+        self.log_folder: Path | None = None  # where the last log was saved; the next dialog opens there
         self._reset_session()
         self._build()
         for variable in (app.confidence, app.one_box, self.mirror, self.zoom, self.smoothing_seconds):
             variable.trace_add("write", lambda *_: self._sync_settings())
         self.auto.trace_add("write", lambda *_: self._schedule_step())
         self.agent.trace_add("write", lambda *_: self._agent_changed())
+        for agent, variable in self.logged.items():
+            variable.trace_add("write", lambda *_, agent=agent: self._logging_changed(agent))
         self._sync_settings()
         self.refresh_model()
         self._decide()
@@ -142,6 +156,18 @@ class CoachTab(ttk.Frame):
                                   width=90))
         options.add(labeled_scale(options, "Zoom", self.zoom, 1.0, 3.0, lambda v: f"{v:.1f}×", width=90))
         options.add(ttk.Checkbutton(options, text="Mirror", variable=self.mirror), gap=6)
+
+        logging = FlowRow(controls.body, gap=12)
+        logging.pack(fill="x", pady=(px(10), 0))
+        first = ttk.Frame(logging, style="Card.TFrame")  # the label stays with its first box when the row wraps
+        ttk.Label(first, text="Log the actions of", style="Card.TLabel").pack(side="left")
+        ttk.Checkbutton(first, text=AGENT_TITLES[planner.SEARCH_AGENT],
+                        variable=self.logged[planner.SEARCH_AGENT]).pack(side="left", padx=(px(10), 0))
+        logging.add(first)
+        logging.add(ttk.Checkbutton(logging, text=AGENT_TITLES[planner.RULE_AGENT],
+                                    variable=self.logged[planner.RULE_AGENT]))
+        logging.add(ttk.Label(logging, text="in the steps table and the saved text file",
+                              style="CardMuted.TLabel"))
 
         # --- side panel ---
         side = ttk.Frame(self, width=px(400))
@@ -250,7 +276,10 @@ class CoachTab(ttk.Frame):
         self.search = self.rules = planner.Recommendation(None, "")
         self.exchange = 1
         self.log = []
-        self.differ_count = 0
+        self.step_count = 0  # steps taken, logged or not
+        self.exchange_steps = 0  # steps taken in the current exchange
+        self.compared = 0  # logged steps with the actions of both agents
+        self.differ_count = 0  # ...in which the two actions differ
         self.decided = {agent: 0 for agent in planner.AGENTS}  # steps each agent decided
         self.latencies: deque[float] = deque(maxlen=600)
         self.plan_times: deque[float] = deque(maxlen=600)
@@ -370,6 +399,12 @@ class CoachTab(ttk.Frame):
         if self.worker:
             self.app.set_status(AGENT_NOW_DECIDES[self.agent.get()])
 
+    def _logging_changed(self, agent: str) -> None:
+        """Logging of one agent was switched on or off. It counts from the next step on."""
+        on = bool(self.logged[agent].get())
+        self.app.set_status((AGENT_LOGGED if on else AGENT_NOT_LOGGED)[agent])
+        self.session_label.configure(text=self.session_summary())
+
     def _schedule_step(self) -> None:
         on = self.worker is not None and self.auto.get() and not self.state.is_over(self.planner_settings)
         self.next_step_at = time.perf_counter() + float(self.step_seconds.get()) if on else None
@@ -381,37 +416,41 @@ class CoachTab(ttk.Frame):
         if self.worker is None or acting.action is None or self.state.is_over(settings):
             return
         state, search, rules, seen = self.state, self.search, self.rules, self.observation
-        differ = search.action != rules.action
-        self.differ_count += differ
+        self.step_count += 1
+        self.exchange_steps += 1
         self.decided[agent] += 1
-        row = {
-            "exchange": self.exchange,
-            "step": len(self.log) + 1,
-            "seconds": round(time.perf_counter() - self.started_at, 2),
-            "trigger": trigger,
-            "stage": settings.stage_name(state.stage),
-            "emotion": seen.emotion or "",
-            "confidence": round(seen.confidence, 3),
-            "looks": state.comfort,
-            "person": state.person,
-            "questions_unanswered": state.prompts,
-            "waits_since_question": state.waited,
-            "decided_by": agent,
-            "action_taken": acting.action,
-            "search_agent": search.action,
-            "search_plan": " > ".join(search.plan),
-            "search_plan_cost": search.cost,
-            "rule_agent": rules.action,
-            "agents_differ": differ,
-            "camera_to_advice_ms": round(self.last_latency_ms, 1),
-        }
-        self.log.append(row)
-        emotion = f"{theme.display_name(seen.emotion)} {seen.confidence:.0%}" if seen.emotion else "No face"
-        item = self.table.insert("", "end", tags=("differ",) if differ else (), values=(
-            row["step"], f"{row['seconds']:.1f} s", row["stage"].capitalize(), emotion, state.comfort.capitalize(),
-            state.person.capitalize() or "–", AGENT_SHORT[agent], title_of(search.action),
-            title_of(rules.action) + ("  (differs)" if differ else "")))
-        self.table.see(item)
+        log_search = bool(self.logged[planner.SEARCH_AGENT].get())
+        log_rules = bool(self.logged[planner.RULE_AGENT].get())
+        if log_search or log_rules:  # with both options off the step is taken but not written down
+            record = coach_log.action_record(agent, search, rules, log_search, log_rules)
+            differ = record["agents_differ"]  # None unless both agents are logged
+            if differ is not None:
+                self.compared += 1
+                self.differ_count += differ
+            row = {
+                "exchange": self.exchange,
+                "step": self.step_count,
+                "seconds": round(time.perf_counter() - self.started_at, 2),
+                "trigger": trigger,
+                "stage": settings.stage_name(state.stage),
+                "emotion": seen.emotion or "",
+                "confidence": round(seen.confidence, 3),
+                "looks": state.comfort,
+                "person": state.person,
+                "questions_unanswered": state.prompts,
+                "waits_since_question": state.waited,
+                **record,
+                "camera_to_advice_ms": round(self.last_latency_ms, 1),
+            }
+            self.log.append(row)
+            emotion = f"{theme.display_name(seen.emotion)} {seen.confidence:.0%}" if seen.emotion else "No face"
+            item = self.table.insert("", "end", tags=("differ",) if differ else (), values=(
+                row["step"], f"{row['seconds']:.1f} s", row["stage"].capitalize(), emotion,
+                state.comfort.capitalize(), state.person.capitalize() or "–", AGENT_SHORT[agent],
+                title_of(search.action) if log_search else coach_log.NOT_LOGGED,
+                (title_of(rules.action) + ("  (differs)" if differ else "")) if log_rules
+                else coach_log.NOT_LOGGED))
+            self.table.see(item)
 
         self.state = planner.take(state, acting.action, settings)
         self._decide()
@@ -431,8 +470,9 @@ class CoachTab(ttk.Frame):
     def restart(self) -> None:
         """Begin a new exchange at the first stage. The steps so far stay in the log."""
         self.state = planner.observe(InteractionState(), self.observation, planner.NO_PRESS, self.planner_settings)
-        if self.log:
+        if self.exchange_steps:
             self.exchange += 1
+            self.exchange_steps = 0
         self._decide()
         self._schedule_step()
         self._update_panel()
@@ -458,7 +498,7 @@ class CoachTab(ttk.Frame):
 
         self.track.set([s.capitalize() for s in settings.stages] + ["Finished"], state.stage, state.ended)
 
-        if self.worker is None and not self.log:
+        if self.worker is None and not self.step_count:
             self.glyph.set(None)
             self.action_label.configure(text="–")
             self.reason_label.configure(text="Start the coach to get a recommendation.")
@@ -505,7 +545,7 @@ class CoachTab(ttk.Frame):
         else:
             self.facts["question"].configure(text="None")
 
-        idle = self.worker is None and not self.log  # nothing has been seen yet
+        idle = self.worker is None and not self.step_count  # nothing has been seen yet
         options = {} if idle else search.options
         costs = [c for c in options.values() if c is not None]
         longest = max(costs) if costs else 1.0
@@ -540,44 +580,69 @@ class CoachTab(ttk.Frame):
         """The session in one line: steps, how often the agents differ, and the two timings."""
         if not self.latencies:
             return ""
-        steps = "1 step" if len(self.log) == 1 else f"{len(self.log)} steps"
-        return (f"{steps}  ·  agents differ in {self.differ_count}  ·  camera to advice "
+        taken, logged = self.step_count, len(self.log)
+        if logged == taken:
+            steps = "1 step" if taken == 1 else f"{taken} steps"
+        else:
+            steps = f"{logged} of {taken} steps logged"
+        if self.compared == logged:
+            differ = f"agents differ in {self.differ_count}" if logged or not taken else "agents not compared"
+        elif self.compared:
+            differ = f"agents differ in {self.differ_count} of {self.compared} compared"
+        else:
+            differ = "agents not compared"
+        return (f"{steps}  ·  {differ}  ·  camera to advice "
                 f"{np.median(self.latencies):.0f} ms  ·  planning {np.median(self.plan_times):.1f} ms")
 
     # ----------------------------------------------------------------- saving
     def save_log(self) -> None:
-        """One row per step, with the settings and the timing as comment lines on top."""
+        """Ask where to put the session log and write it there as a text file."""
         if not self.log:
             return
-        config.OUTPUTS_DIR.mkdir(exist_ok=True)
-        path = filedialog.asksaveasfilename(
-            parent=self, title="Save coach session log", initialdir=config.OUTPUTS_DIR, defaultextension=".csv",
-            initialfile=f"coach_session_{datetime.now():%Y%m%d_%H%M%S}.csv", filetypes=[("CSV file", "*.csv")],
+        folder = self.log_folder if self.log_folder and self.log_folder.is_dir() else config.OUTPUTS_DIR
+        folder.mkdir(exist_ok=True)
+        chosen = filedialog.asksaveasfilename(
+            parent=self, title="Save coach session log", initialdir=str(folder), defaultextension=".txt",
+            initialfile=f"coach_session_{datetime.now():%Y%m%d_%H%M%S}.txt", filetypes=[("Text file", "*.txt")],
         )
-        if path:
+        if not chosen:
+            return
+        path = coach_log.text_path(chosen)  # always a .txt file
+        if path != Path(chosen) and path.exists() and not messagebox.askyesno(
+                config.APP_NAME, f"{path.name} already exists. Replace it?", parent=self):
+            return
+        try:
             self.write_log(path)
-            self.app.set_status(f"Coach session log saved to {path}")
+        except OSError as error:
+            messagebox.showerror(config.APP_NAME, f"Could not save the log to {path}.\n\n{error}", parent=self)
+            return
+        self.log_folder = path.parent
+        self.app.set_status(f"Coach session log saved to {path}")
 
-    def write_log(self, path: str) -> None:
+    def write_log(self, path: str | Path) -> None:
+        """The session as text: what was used, the counts and the timing, then every logged step."""
         detector = self.app.detector
-        with open(path, "w", newline="") as file:
-            file.write(f"# model: {detector.path.name if detector else ''}\n")
-            file.write(f"# detection confidence threshold: {self.settings['confidence']:.2f}\n")
-            file.write(f"# averaging window (s): {self.smoothing_seconds.get():.1f}\n")
-            file.write(f"# zoom: {self.zoom.get():.1f}\n")
-            file.write(f"# planner settings: {json.dumps(self.planner_settings.to_dict())}\n")
-            file.write(f"# steps: {len(self.log)}, agents differ in {self.differ_count}\n")
-            file.write("# steps decided by " + ", by ".join(f"{agent}: {count}" for agent, count
-                                                              in self.decided.items()) + "\n")
-            if self.latencies:
-                file.write(f"# camera-to-advice latency ms over the last {len(self.latencies)} frames: "
-                           f"median {np.median(self.latencies):.1f}, 95th percentile "
-                           f"{np.percentile(self.latencies, 95):.1f}\n")
-            if self.plan_times:
-                file.write(f"# planning time ms (both agents): median {np.median(self.plan_times):.2f}\n")
-            writer = csv.DictWriter(file, fieldnames=list(self.log[0]))
-            writer.writeheader()
-            writer.writerows(self.log)
+        notes = [
+            "Purrari coach session log",
+            f"Saved: {datetime.now():%Y-%m-%d %H:%M:%S}",
+            f"Model: {detector.path.name if detector else ''}",
+            f"Detection confidence threshold: {self.settings['confidence']:.2f}",
+            f"Averaging window: {self.smoothing_seconds.get():.1f} s",
+            f"Zoom: {self.zoom.get():.1f}x",
+            f"Planner settings: {json.dumps(self.planner_settings.to_dict())}",
+            f"Steps taken: {self.step_count}, logged: {len(self.log)}",
+            "Steps decided by " + ", by ".join(f"{agent}: {count}" for agent, count in self.decided.items()),
+            f"Logged steps with the actions of both agents: {self.compared}. "
+            f"The agents differ in {self.differ_count} of them.",
+        ]
+        if self.latencies:
+            notes.append(f"Camera-to-advice delay over the last {len(self.latencies)} frames: "
+                         f"median {np.median(self.latencies):.1f} ms, 95th percentile "
+                         f"{np.percentile(self.latencies, 95):.1f} ms")
+        if self.plan_times:
+            notes.append(f"Planning time (both agents): median {np.median(self.plan_times):.2f} ms")
+        notes.append(f"“{coach_log.NOT_LOGGED}” means the option to log that agent's actions was off at that step.")
+        Path(path).write_text(coach_log.log_text(self.log, notes), encoding="utf-8")
 
     def shutdown(self) -> None:
         self.stop()
