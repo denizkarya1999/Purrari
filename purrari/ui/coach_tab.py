@@ -141,7 +141,7 @@ class CoachTab(ttk.Frame):
         self.start_button = row.add(ttk.Button(row, text="Start coach", style="Accent.TButton", command=self.toggle),
                                     gap=10)
         self.restart_button = row.add(ttk.Button(row, text="Restart exchange", command=self.restart))
-        self.step_button = row.add(ttk.Button(row, text="Step now", command=lambda: self.step("button"),
+        self.step_button = row.add(ttk.Button(row, text="Step now", command=lambda: self.step("Step now"),
                                               state="disabled"))
         self.log_button = row.add(ttk.Button(row, text="Save session log…", command=self.save_log, state="disabled"))
         row.add(ttk.Button(row, text="Planner settings…", command=lambda: open_planner_settings(self.app)))
@@ -427,13 +427,13 @@ class CoachTab(ttk.Frame):
             if differ is not None:
                 self.compared += 1
                 self.differ_count += differ
-            row = {
+            row = {  # the keys are described in coach_log
                 "exchange": self.exchange,
                 "step": self.step_count,
                 "seconds": round(time.perf_counter() - self.started_at, 2),
                 "trigger": trigger,
                 "stage": settings.stage_name(state.stage),
-                "emotion": seen.emotion or "",
+                "emotion": theme.display_name(seen.emotion) if seen.emotion else "",
                 "confidence": round(seen.confidence, 3),
                 "looks": state.comfort,
                 "person": state.person,
@@ -441,9 +441,10 @@ class CoachTab(ttk.Frame):
                 "waits_since_question": state.waited,
                 **record,
                 "camera_to_advice_ms": round(self.last_latency_ms, 1),
+                "reference": None,
             }
             self.log.append(row)
-            emotion = f"{theme.display_name(seen.emotion)} {seen.confidence:.0%}" if seen.emotion else "No face"
+            emotion = f"{row['emotion']} {seen.confidence:.0%}" if seen.emotion else "No face"
             item = self.table.insert("", "end", tags=("differ",) if differ else (), values=(
                 row["step"], f"{row['seconds']:.1f} s", row["stage"].capitalize(), emotion,
                 state.comfort.capitalize(), state.person.capitalize() or "–", AGENT_SHORT[agent],
@@ -465,7 +466,7 @@ class CoachTab(ttk.Frame):
             return
         self.state = planner.observe(self.state, self.observation, kind, self.planner_settings)
         self._decide()
-        self.step("continue button" if kind == planner.SAID_CONTINUE else "stop button")
+        self.step("Continue pressed" if kind == planner.SAID_CONTINUE else "Stop pressed")
 
     def restart(self) -> None:
         """Begin a new exchange at the first stage. The steps so far stay in the log."""
@@ -617,7 +618,8 @@ class CoachTab(ttk.Frame):
             messagebox.showerror(config.APP_NAME, f"Could not save the log to {path}.\n\n{error}", parent=self)
             return
         self.log_folder = path.parent
-        self.app.set_status(f"Coach session log saved to {path}")
+        self.app.set_status(f"Coach session log saved to {path}. Open it in the Action comparison tab to compare "
+                            "the agents.")
 
     def write_log(self, path: str | Path) -> None:
         """The session as text: what was used, the counts and the timing, then every logged step."""
@@ -641,7 +643,16 @@ class CoachTab(ttk.Frame):
                          f"{np.percentile(self.latencies, 95):.1f} ms")
         if self.plan_times:
             notes.append(f"Planning time (both agents): median {np.median(self.plan_times):.2f} ms")
+        notes.append("How uniform-cost search decides:")
+        notes += [f"  {line}" for line in planner.describe_model(self.planner_settings).splitlines()]
+        notes.append("How the if-then rules decide (they are tried in this order and the first one that holds "
+                     "gives the action):")
+        notes += [f"  {line}" for line in planner.describe_rules().splitlines()]
         notes.append(f"“{coach_log.NOT_LOGGED}” means the option to log that agent's actions was off at that step.")
+        notes.append("Under each agent: how it reached its action. For the search, the plan with the cost of every "
+                     "action and the cheapest plan for each possible first action. For the rules, every rule tried.")
+        notes.append(f"To compare with a rubric, add a line “  {coach_log.REFERENCE_LINE}: wait” (or ask permission, "
+                     "continue, end) to a step. The Action comparison tab reads this file.")
         Path(path).write_text(coach_log.log_text(self.log, notes), encoding="utf-8")
 
     def shutdown(self) -> None:

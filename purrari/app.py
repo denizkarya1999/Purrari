@@ -159,7 +159,6 @@ class PurrariApp(tk.Tk):
     def set_planner_settings(self, settings: PlannerSettings) -> None:
         self.planner_settings = settings
         self.coach.planner_settings_changed()
-        self.compare.planner_settings_changed()
         self.set_status("Planner settings applied.")
 
     # ------------------------------------------------------------------ model

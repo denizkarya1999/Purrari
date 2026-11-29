@@ -1,11 +1,11 @@
-"""Tests for the coach: state, uniform-cost search, if-then rules and the action comparison."""
+"""Tests for the coach: state, uniform-cost search and the if-then rules."""
 
 import itertools
 import tempfile
 import unittest
 from pathlib import Path
 
-from purrari import config, planner, scenarios
+from purrari import planner
 from purrari.planner import (
     ASK,
     CONTINUE,
@@ -197,25 +197,19 @@ class RuleAgent(unittest.TestCase):
 class ChoiceOfAgent(unittest.TestCase):
     """The Coach tab lets either agent decide the steps."""
 
-    @staticmethod
-    def actions_taken(agent: str, emotion: str, steps: int) -> list[str]:
+    AGENTS = {planner.SEARCH_AGENT: search_agent, planner.RULE_AGENT: rule_agent}
+
+    def actions_taken(self, agent: str, emotion: str, steps: int) -> list[str]:
         """An exchange in which the camera keeps showing `emotion` and nobody presses a button."""
         state, taken = InteractionState(), []
         for _ in range(steps):
             state = seen(state, emotion)
-            action = planner.recommend(agent, state, S).action
+            action = self.AGENTS[agent](state, S).action
             if action is None:
                 break
             taken.append(action)
             state = take(state, action, S)
         return taken
-
-    def test_recommend_asks_the_named_agent(self):
-        asked = seen(InteractionState(prompts=1), "fear")
-        self.assertEqual(planner.recommend(planner.SEARCH_AGENT, asked, S).action, WAIT)
-        self.assertEqual(planner.recommend(planner.RULE_AGENT, asked, S).action, ASK)
-        with self.assertRaises(ValueError):
-            planner.recommend("coin toss", asked, S)
 
     def test_the_search_gives_up_and_the_rules_keep_asking(self):
         self.assertEqual(self.actions_taken(planner.SEARCH_AGENT, "fear", 20),
@@ -231,84 +225,37 @@ class ChoiceOfAgent(unittest.TestCase):
                          "ask permission → wait → continue ×3")
         self.assertEqual(planner.describe_plan([WAIT]), "wait")
         self.assertEqual(planner.describe_plan([]), "")
+        self.assertEqual(planner.describe_plan([ASK, WAIT, CONTINUE, CONTINUE], [3, 1, 1, 1], " > ", " x"),
+                         "ask permission (3) > wait (1) > continue (1) x2")
 
 
-class Scenarios(unittest.TestCase):
-    def script(self, steps: list[dict], **rubric) -> scenarios.ScenarioSet:
-        return scenarios.parse_scenarios({"rubric": rubric, "scenarios": [{"name": "Test", "steps": steps}]})
+class HowTheAgentsDecide(unittest.TestCase):
+    """Each recommendation carries how it was reached, for the session log."""
 
-    def test_example_file_loads_and_is_marked_as_an_example(self):
-        example = scenarios.load_scenarios(config.EXAMPLE_SCENARIOS)
-        self.assertTrue(example.example)
-        result = scenarios.compare(example, S)
-        self.assertEqual(len(result.steps), example.n_steps)
-        self.assertTrue(any("example file" in note for note in result.warnings()))
+    def test_the_search_says_what_every_action_of_its_plan_costs(self):
+        stale = seen(InteractionState(prompts=1, waited=2), "fear")  # asked once, no answer after two waits
+        found = search_agent(stale, S)
+        self.assertEqual(found.plan, [ASK, WAIT, CONTINUE, CONTINUE, CONTINUE])
+        self.assertEqual(found.plan_costs, [3.0, 1.0, 1.0, 1.0, 1.0])  # asking again costs the penalty on top
+        self.assertEqual(sum(found.plan_costs), found.cost)
+        self.assertEqual(found.options, {WAIT: 8.0, ASK: 7.0, CONTINUE: None, END: 8.0})
+        self.assertEqual(found.options[found.action], min(c for c in found.options.values() if c is not None))
 
-    def test_agreement_counts(self):
-        result = scenarios.compare(self.script([
-            {"emotion": "fear", "confidence": 0.8, "reference": "ask permission"},  # both match
-            {"emotion": "fear", "confidence": 0.8, "reference": "wait"},  # only the search agent matches
-            {"emotion": "fear", "confidence": 0.8, "reference": "ask"},  # only the rules match
-            {"emotion": "Happy", "confidence": 0.8, "reference": "end"},  # neither matches
-            {"emotion": "Happy", "confidence": 0.8},  # no reference: not scored
-        ], name="Test rubric", source="A source"), S)
-        self.assertEqual(result.paired, {"both": 1, "search_only": 1, "rules_only": 1, "neither": 1})
-        self.assertEqual((result.search.matches, result.search.total), (2, 4))
-        self.assertEqual((result.rules.matches, result.rules.total), (2, 4))
-        self.assertEqual(result.agents_differ, 2)
-        self.assertEqual(result.p_value, 1.0)
+    def test_the_rules_say_which_rules_were_tried(self):
+        fired = rule_agent(seen(InteractionState(), "fear"), S)
+        self.assertEqual([(number, held) for number, _, held in fired.checks],
+                         [(1, False), (2, False), (3, False), (4, True)])
+        stopped = rule_agent(seen(InteractionState(), "fear", press=SAID_STOP), S)
+        self.assertEqual([(number, held) for number, _, held in stopped.checks], [(1, True)])
+        at_ease = rule_agent(seen(InteractionState(), "Happy"), S)
+        self.assertEqual(len(at_ease.checks), 5)
+        self.assertTrue(at_ease.checks[-1][2])
 
-    def test_history_follows_the_reference_actions(self):
-        """After a reference 'continue' the next step is in the next stage for both agents."""
-        result = scenarios.compare(self.script([
-            {"emotion": "fear", "confidence": 0.8, "reference": "continue"},
-            {"emotion": "fear", "confidence": 0.8, "reference": "ask permission"},
-        ]), S)
-        self.assertEqual([s.stage for s in result.steps], ["greeting", "conversation"])
-        self.assertEqual(result.steps[1].state.prompts, 0)
-
-    def test_steps_after_the_end_are_not_scored(self):
-        result = scenarios.compare(self.script([
-            {"emotion": "Sad", "confidence": 0.8, "person": "stop", "reference": "end"},
-            {"emotion": "Sad", "confidence": 0.8, "reference": "wait"},
-        ]), S)
-        self.assertTrue(result.steps[1].over)
-        self.assertEqual(len(result.scored), 1)
-
-    def test_a_stage_can_be_set_by_hand(self):
-        result = scenarios.compare(self.script([{"emotion": "Happy", "confidence": 0.8, "stage": "closing"}]), S)
-        self.assertEqual(result.steps[0].stage, "closing")
-        self.assertEqual(result.steps[0].search.plan, [CONTINUE])
-
-    def test_bad_files_get_a_clear_message(self):
-        for steps, expected in (
-                ([{"emotion": "fear", "confidence": 1.5}], "between 0 and 1"),
-                ([{"emotion": "fear", "confidence": 0.5, "reference": "hug"}], "not an action"),
-                ([{"emotion": "fear", "confidence": 0.5, "person": "maybe"}], "continue, stop"),
-        ):
-            with self.assertRaisesRegex(ValueError, expected):
-                self.script(steps)
-        with self.assertRaisesRegex(ValueError, "scenarios"):
-            scenarios.parse_scenarios({"rubric": {}})
-
-    def test_exact_mcnemar(self):
-        self.assertIsNone(scenarios.exact_mcnemar(0, 0))
-        self.assertAlmostEqual(scenarios.exact_mcnemar(5, 5), 1.0)
-        self.assertAlmostEqual(scenarios.exact_mcnemar(8, 0), 2 / 2**8)
-        self.assertAlmostEqual(scenarios.exact_mcnemar(1, 6), 2 * (1 + 7) / 2**7)
-        self.assertAlmostEqual(scenarios.exact_mcnemar(6, 1), scenarios.exact_mcnemar(1, 6))
-
-    def test_report_files_and_round_trip(self):
-        result = scenarios.compare(scenarios.load_scenarios(config.EXAMPLE_SCENARIOS), S)
-        with tempfile.TemporaryDirectory() as folder:
-            saved = scenarios.save_comparison(result, Path(folder) / "report")
-            names = {p.name for p in saved.iterdir()}
-            self.assertEqual(names, {"summary.json", "action_comparison_report.md", "steps.csv",
-                                     "by_reference_action.csv", "planner_settings.json", "scenarios.yaml"})
-            again = scenarios.load_scenarios(saved / "scenarios.yaml")
-            self.assertEqual(scenarios.scenarios_to_dict(again), scenarios.scenarios_to_dict(result.scenario_set))
-            self.assertIn("Do not report these numbers", (saved / "action_comparison_report.md").read_text())
-            self.assertEqual(PlannerSettings.load(saved / "planner_settings.json"), S)
+    def test_the_rule_table_matches_the_written_rules(self):
+        self.assertEqual([number for number, *_ in planner.RULES], [1, 2, 3, 4, 5])
+        self.assertEqual([action for *_, action, _ in planner.RULES], [END, CONTINUE, WAIT, ASK, CONTINUE])
+        self.assertEqual(planner.describe_rules().splitlines()[3], "4. The person looks uneasy: ask permission.")
+        self.assertEqual(len(planner.describe_rules().splitlines()), len(planner.RULES))
 
 
 if __name__ == "__main__":

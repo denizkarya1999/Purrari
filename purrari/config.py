@@ -8,8 +8,6 @@ ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT / "models"    # put the trained weights here
 OUTPUTS_DIR = ROOT / "outputs"  # snapshots, session logs and evaluation reports
 ASSETS_DIR = ROOT / "assets"
-SCENARIOS_DIR = ROOT / "scenarios"  # scripted scenarios for the action comparison
-EXAMPLE_SCENARIOS = SCENARIOS_DIR / "example_scenarios.yaml"
 PLANNER_SETTINGS_FILE = ROOT / "planner_settings.json"  # written by "Save as my defaults"
 
 WEIGHT_SUFFIXES = (".pt", ".torchscript", ".onnx")

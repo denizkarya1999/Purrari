@@ -13,7 +13,7 @@ By [denizkarya1999](https://github.com/denizkarya1999) · [personal website](htt
 | Tab | What you see |
 |---|---|
 | **Coach** | The webcam prototype of the interaction coach: the recommended action on screen, the plan and its cost, the interaction state, and **Continue** and **Stop** buttons for what the person says. A switch chooses the agent that decides, uniform-cost search or the if-then rules, and the other one is shown next to it. |
-| **Action comparison** | Both agents on the same scripted scenarios: how often each one matches the reference actions, where they differ, and the action-comparison report. |
+| **Action comparison** | Reads a session log saved in the Coach tab and puts the two agents side by side: how often they chose the same action, where they differ, how each one reached its action at every step, and the action-comparison report. |
 | **Live camera** | Real-time detection on a webcam. The current emotion, the confidence for each of the seven emotions, a 30-second timeline, and session numbers: frames per second, camera-to-screen delay, model time. |
 | **Files** | Detection on images, folders of images and videos you choose. A table of the faces in each image, a summary over all files, a per-frame timeline for videos, CSV export and annotated images. |
 | **Evaluation** | Accuracy on a labeled test set: overall and per emotion with 95% confidence intervals, a confusion matrix, baselines, time per image, a browsable list of every error, and a written description of the experimental setting. |
@@ -124,15 +124,34 @@ The **Coach** tab is the webcam prototype: camera frame → emotion and confiden
 - The two agents are compared only at steps where both are logged.
 - With both options off, steps are still taken but nothing is written. Step numbers keep counting, so a gap in the numbers shows steps that were not logged.
 
-**Save session log…** (after **Stop coach**) asks where to put the log and writes it as a text file (`.txt`). The file starts with the model, the settings, the counts and the timing, and then has a few lines for every logged step, in this form (the values are only an example):
+**Save session log…** (after **Stop coach**) asks where to put the log and writes it as a text file (`.txt`). The file starts with the model, the settings, the counts, the timing and a description of how each agent decides. Then it has one block for every logged step: the state, what each agent recommended and how it got there, and the action taken. This is the file the **Action comparison** tab reads. A block looks like this (the values are only an example):
 
 ```
-Step 3 | exchange 1 | 4.7 s | timer
-  State: greeting stage, Fear 62% (looks uneasy), the person said nothing, 1 question without an answer, 1 wait since the last one.
-  Uniform-cost search: wait. Plan: wait > continue x3, cost 4.
-  If-then rules: ask permission (differs from the search).
-  Decided by uniform-cost search. Action taken: wait. Camera to advice: 63 ms.
+Step 2 | exchange 1 | 2.5 s | timer
+  Stage: greeting
+  Emotion: Fear 62%, looks uneasy
+  Person said: nothing
+  Questions without an answer: 1, waits since the last one: 0
+  Uniform-cost search: wait
+    Plan: wait (1) > continue (1) x3 = cost 4
+    Cheapest plan by first action: wait 4 | ask permission 7 | continue not allowed | end 8
+    Reason: A question is waiting for an answer. Asking again now would cost more than waiting.
+    States expanded: 21
+  If-then rules: ask permission
+    Rule 1, Stop was pressed: no
+    Rule 2, Continue was pressed: no
+    Rule 3, the expression is unclear: no
+    Rule 4, the person looks uneasy: yes, so ask permission
+  Agents: differ
+  Decided by: uniform-cost search
+  Action taken: wait
+  Camera to advice: 62 ms
 ```
+
+How to read the lines under each agent:
+
+- **Uniform-cost search.** *Plan* is the cheapest sequence of actions from this state to the goal, with the cost of each action in brackets. *Cheapest plan by first action* is the cost of the best plan that starts with each of the four actions, so it shows by how much the chosen action won. *States expanded* is how many states the search took off its queue.
+- **If-then rules.** Every rule that was tried, in order, up to the first one that held.
 
 The exchange moves in steps (every 3 seconds by default, or with **Step now**). At each step the action of the deciding agent counts as taken. A press on Continue or Stop is a step of its own, at once.
 
@@ -172,35 +191,31 @@ Because the rules have no memory, an exchange they decide never ends on its own 
 
 ## Action comparison
 
-The **Action comparison** tab runs both agents on scripted scenarios and counts how often each one recommends the action a reference rubric calls for.
+The **Action comparison** tab compares the two agents on the steps of a Coach session. **Open log…** takes a session log saved with **Save session log…**. Log the actions of both agents in the Coach tab: a step with one agent only is listed but not compared.
 
-A scenario file is YAML. Each step says what the camera would show, whether the person pressed a button, and the reference action:
-
-```yaml
-rubric:
-  name: Name of your rubric
-  source: The psychology source the reference actions come from
-scenarios:
-  - name: Uneasy at the greeting
-    steps:
-      - {emotion: fear, confidence: 0.80, reference: ask permission}
-      - {emotion: fear, confidence: 0.78, reference: wait}
-      - {emotion: fear, confidence: 0.75, person: continue, reference: continue}
-      - {emotion: Happy, confidence: 0.85, reference: continue}
-```
-
-`emotion` can be `none` (no face). `person` is `continue` or `stop`. `reference` is `wait`, `ask permission`, `continue` or `end`; a step without one is shown but not scored. `stage` (optional) sets the stage of a step by hand.
-
-**Open example** loads [`scenarios/example_scenarios.yaml`](scenarios/example_scenarios.yaml). That file only shows the format: it holds five reference actions, and a rubric still has to supply the rest. You can set the reference action of a step in the window and write the result with **Save scenarios…**.
+- **Steps.** Every logged step with the action of each agent. Rows where the agents differ are yellow. Select a step to read how each agent reached its action, as it stands in the log.
+- **Summary.** A table of the steps by the action of each agent (rows: uniform-cost search, columns: if-then rules), and the written report.
+- **Save report…** writes the report and the numbers behind it to a folder you choose.
 
 ### How the comparison is made
 
-- **Same input.** Both agents get the same emotion, confidence, stage and press at every step.
-- **Same history.** Each step is judged in the situation the script describes: which stage it is and whether a question was already asked follow from the reference actions up to that step. Where a step has no reference action, the search agent's action carries the story on.
-- **Agreement.** The share of scored steps where the agent's action is the reference action, with a Wilson 95% interval. It measures the match with the chosen rubric, not clinical validity.
-- **Paired comparison.** Both agents are judged on the same steps, so only steps where exactly one of them matches the reference can tell them apart. The exact McNemar test says how likely a split at least this uneven is when both agents are equally good.
+- **Same input.** Both agents get the same state at every step, so each step is a fair pair.
+- **Same action.** The share of compared steps where both agents chose the same action, with a Wilson 95% interval. The interval treats the steps as independent, which the steps of one exchange are not, so it is a rough guide.
+- **Where they agree.** The same share by how the person looks and by stage, how often each agent chose each action, and which rule decided for the if-then rules.
+- **Only the steps that happened.** After the agents differ, the exchange goes on with the action of the agent that decided. The other agent is never seen in the states its own choice would have led to. To see both agents carry an exchange through, run it once with each agent deciding.
 
-The tab warns when the file names no source, when steps have no reference action, and when there are fewer than 30 scored steps.
+The tab warns when no step has both agents, when steps with one agent only are left out, and when fewer than 30 steps were compared.
+
+### Reference actions (optional)
+
+To score the agents against a rubric, add a `Reference action:` line to steps of the log in a text editor, indented like the other lines of the step:
+
+```
+  Action taken: wait
+  Reference action: wait
+```
+
+The value is `wait`, `ask permission`, `continue` or `end`. The tab then also shows how often each agent matches the reference action, with a Wilson 95% interval, and an exact McNemar test on the steps where exactly one agent matches. Agreement measures the match with the rubric you chose, not clinical validity, so name the rubric and its source wherever you report these numbers.
 
 ## Saved files
 
@@ -215,11 +230,11 @@ Everything is saved only when you ask for it, by default under `outputs/`.
 | | `confusion_matrix.png`, `accuracy_per_emotion.png` | The two charts at print resolution |
 | | `experimental_setting.txt` | The description shown in the window |
 | | `test_set_comparison.csv`, `test_set_comparison.png` | The two test sets side by side (only when both are known) |
-| Action comparison | `action_comparison_report.md` | The report: agreement of both agents, the paired comparison, every step, the method |
-| | `summary.json`, `steps.csv`, `by_reference_action.csv` | The numbers behind it |
-| | `agreement.png` | The agreement chart at print resolution |
-| | `scenarios.yaml`, `planner_settings.json` | The exact scenarios and settings that were compared |
-| Coach | Session log, a `.txt` file in a place you choose | For every logged step: stage, emotion, which agent decided, the action taken, the actions of the agents you chose to log, the plan and its cost, the delay |
+| Action comparison | `action_comparison_report.md` | The report: how often the agents chose the same action, where they differ and how each one decided there, every step, the method |
+| | `summary.json`, `steps.csv` | The numbers behind it, and one row per logged step |
+| | `actions_of_both_agents.png` | The table of steps by the action of each agent, at print resolution |
+| | `session_log.txt` | A copy of the log that was compared |
+| Coach | Session log, a `.txt` file in a place you choose | The settings and how each agent decides, then for every logged step: the state, the action of each agent you chose to log and how it was reached, which agent decided, the action taken, the delay |
 | Files | CSV of all faces, annotated images | |
 | Live camera | Snapshot, session log (one row per frame) | |
 | Training results | Training curves as PNG | |
@@ -233,16 +248,15 @@ purrari/
 ├── detector.py          Ultralytics wrapper: detections, per-emotion scores
 ├── evaluation.py        Test-set loading, matching, metrics, report files
 ├── planner.py           Interaction state, uniform-cost search, if-then rules
-├── coach_log.py         What the Coach writes down for a step, and its text log
-├── scenarios.py         Scripted scenarios, action comparison and its report
+├── coach_log.py         The Coach's session log: writing a step down and reading the file back
+├── comparison.py        Action comparison from a session log, and its report
 ├── smoothing.py         Averaging over time, label-change counter
 ├── training_log.py      Training history from the weights file or results.csv
-├── charts.py            Confusion matrix, accuracy chart, training curves
+├── charts.py            Confusion matrix, accuracy chart, agent table, training curves
 ├── drawing.py           Boxes and labels on a frame
 ├── video.py             Camera and video thread
 ├── theme.py             Colors, fonts, display scale
 └── ui/                  One file per tab, plus shared widgets
-scenarios/               Example scenario file
 tests/                   Unit tests
 tools/make_icon.py       Draws the application icon
 ```
@@ -253,12 +267,12 @@ tools/make_icon.py       Draws the application icon
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, an exchange decided by each agent, the Coach's text log with one or both agents logged, and the action comparison with its report files.
+The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, an exchange decided by each agent, how each agent reports its decision, the session log with one or both agents logged, reading a log back exactly as it was written, and the action comparison with its report files.
 
 ## Limits
 
 - **Close-up faces.** The emotion model was trained on portraits in which the face fills most of the picture. In a quick check it found a frontal face that filled about 40% or more of the picture's height and missed it at 30% or less. Sit close to the camera or raise **Zoom** (it keeps the middle of the frame), and expect "no face" on wide photos.
-- **The coach is a prototype.** One person, scripted exchanges, on a PC webcam. Its emotion groups and costs are placeholders until a rubric sets them, and a facial expression is not a reliable measure of what a person feels. Do not use it to make decisions about people.
+- **The coach is a prototype.** One person, short exchanges, on a PC webcam. Its emotion groups and costs are placeholders until a rubric sets them, and a facial expression is not a reliable measure of what a person feels. Do not use it to make decisions about people.
 - **Steps, not actions.** Nothing checks that the recommended action was really carried out. In the Coach tab the action of the agent that decides simply counts as taken at each step.
 - The emotion colors are told apart by their labels as well as by color; some pairs are close for color-blind viewers, so every colored mark has its name next to it.
 - "Confidence per emotion" shows, for the main face, the highest confidence the model gave to each emotion among its overlapping boxes. These are detector confidences, not probabilities that add up to 100%.
@@ -267,7 +281,7 @@ The tests cover box matching (including equality with the Ultralytics confusion 
 
 ## AI use
 
-The application code in this repository was written with Claude Code (Anthropic) under the author's direction. The application does not generate or change results: every number it shows is computed at run time from the model's own outputs and the labels, scenarios and reference actions you give it. The coach's default emotion groups and costs were chosen while the code was written and are not taken from a psychology source.
+The application code in this repository was written with Claude Code (Anthropic) under the author's direction. The application does not generate or change results: every number it shows is computed at run time from the model's own outputs and the labels, session logs and reference actions you give it. The coach's default emotion groups and costs were chosen while the code was written and are not taken from a psychology source.
 
 ## Credits
 

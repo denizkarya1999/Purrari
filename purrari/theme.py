@@ -22,10 +22,6 @@ ACCENT_DARK = "#1c5cab"
 ACCENT_LIGHT = "#86b6ef"
 SECOND = "#eb6834"  # second series (validation curves)
 
-GOOD = "#0ca30c"
-WARNING = "#fab219"
-CRITICAL = "#d03b3b"
-
 # Light-to-dark blue ramp for the confusion matrix (one hue: darker = more faces).
 BLUE_RAMP = ["#f3f7fd", "#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"]
 
@@ -92,10 +88,6 @@ def is_emotion_model(names: dict[int, str]) -> bool:
     """True when most of the model's classes are known emotions."""
     known = sum(1 for name in names.values() if emotion_key(name) in EMOTION_COLORS)
     return known >= max(1, len(names) / 2)
-
-
-def hex_to_rgb(color: str) -> tuple[int, int, int]:
-    return tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
 
 
 # --- Screen scale ------------------------------------------------------------

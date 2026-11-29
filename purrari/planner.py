@@ -84,13 +84,6 @@ class PlannerSettings:
     def stage_name(self, stage: int) -> str:
         return self.stages[stage] if 0 <= stage < len(self.stages) else "finished"
 
-    def stage_number(self, name: str) -> int:
-        wanted = str(name).strip().lower()
-        names = [s.lower() for s in self.stages] + ["finished"]
-        if wanted not in names:
-            raise ValueError(f"Unknown stage “{name}”. Stages: {', '.join(names)}.")
-        return names.index(wanted)
-
     def to_dict(self) -> dict:
         return {
             "stages": list(self.stages),
@@ -299,6 +292,8 @@ class Recommendation:
     cost: float | None = None  # search agent: cost of that plan
     options: dict[str, float | None] = field(default_factory=dict)  # cheapest total cost per first action
     expanded: int = 0
+    plan_costs: list[float] = field(default_factory=list)  # search agent: cost of each action of the plan
+    checks: list[tuple[int, str, bool]] = field(default_factory=list)  # rules: (number, condition, did it hold)
 
 
 def _over_reason(state: InteractionState) -> str:
@@ -323,7 +318,12 @@ def search_agent(state: InteractionState, settings: PlannerSettings) -> Recommen
             options[action] = round(action_cost(state, action, settings) + rest.cost, 6)
             expanded += rest.expanded
     action = plan.actions[0]
-    return Recommendation(action, _search_reason(state, action, settings), plan.actions, plan.cost, options, expanded)
+    plan_costs, following = [], state  # where the cost of the plan comes from, action by action
+    for step in plan.actions:
+        plan_costs.append(action_cost(following, step, settings))
+        following = predict(following, step, settings)
+    return Recommendation(action, _search_reason(state, action, settings), plan.actions, plan.cost, options, expanded,
+                          plan_costs)
 
 
 def _search_reason(state: InteractionState, action: str, settings: PlannerSettings) -> str:
@@ -346,59 +346,62 @@ def _search_reason(state: InteractionState, action: str, settings: PlannerSettin
     return f"No answer to {state.prompts} {questions}. Asking again would cost more than ending."
 
 
+# The if-then rules in the order they are tried: number, condition in words, the test,
+# the action, and the reason shown in the window.
+RULES = (
+    (1, "Stop was pressed", lambda state: state.person == SAID_STOP, END, "the person asked to stop."),
+    (2, "Continue was pressed", lambda state: state.person == SAID_CONTINUE, CONTINUE,
+     "the person said to continue."),
+    (3, "the expression is unclear", lambda state: state.comfort == UNSURE, WAIT, "the expression is not clear."),
+    (4, "the person looks uneasy", lambda state: state.comfort == UNEASY, ASK, "the person looks uneasy."),
+    (5, "none of the above, so the person looks at ease", lambda state: True, CONTINUE, "the person looks at ease."),
+)
+
+
 def rule_agent(state: InteractionState, settings: PlannerSettings) -> Recommendation:
     """The baseline: if-then rules on the current observation.
 
     It gets the same emotion group, the same stage and the same Continue and Stop
     presses as the search agent, but it does not look ahead and does not use what
-    happened before (for example that a question was already asked).
+    happened before (for example that a question was already asked). The rules are
+    tried in order and the first one that holds decides; `checks` lists the ones tried.
     """
     if state.is_over(settings):
         return Recommendation(None, _over_reason(state))
-    if state.person == SAID_STOP:
-        return Recommendation(END, "Rule 1: the person asked to stop.")
-    if state.person == SAID_CONTINUE:
-        return Recommendation(CONTINUE, "Rule 2: the person said to continue.")
-    if state.comfort == UNSURE:
-        return Recommendation(WAIT, "Rule 3: the expression is not clear.")
-    if state.comfort == UNEASY:
-        return Recommendation(ASK, "Rule 4: the person looks uneasy.")
-    return Recommendation(CONTINUE, "Rule 5: the person looks at ease.")
+    checks = []
+    for number, condition, holds, action, reason in RULES:
+        checks.append((number, condition, bool(holds(state))))
+        if checks[-1][2]:
+            return Recommendation(action, f"Rule {number}: {reason}", checks=checks)
+    raise AssertionError("the last rule always holds")
 
 
-def describe_plan(actions: list[str]) -> str:
-    """A plan in one line, with repeated actions folded: wait → continue ×3."""
+def describe_plan(actions: list[str], costs: list[float] | None = None, arrow: str = " → ", times: str = " ×") -> str:
+    """A plan in one line, with repeated actions folded: wait → continue ×3.
+
+    With `costs`, every action shows what it costs: wait (1) → continue (1) ×3.
+    """
+    steps = [(action, None) for action in actions] if costs is None else list(zip(actions, costs))
     parts = []
-    for action, group in itertools.groupby(actions):
+    for (action, cost), group in itertools.groupby(steps):
         count = len(list(group))
-        parts.append(action if count == 1 else f"{action} ×{count}")
-    return " → ".join(parts)
+        name = action if cost is None else f"{action} ({cost:g})"
+        parts.append(name if count == 1 else f"{name}{times}{count}")
+    return arrow.join(parts)
 
 
 SEARCH_AGENT, RULE_AGENT = "uniform-cost search", "if-then rules"
 AGENTS = (SEARCH_AGENT, RULE_AGENT)
 
 
-def recommend(agent: str, state: InteractionState, settings: PlannerSettings) -> Recommendation:
-    """What the named agent would do in `state`."""
-    if agent == SEARCH_AGENT:
-        return search_agent(state, settings)
-    if agent == RULE_AGENT:
-        return rule_agent(state, settings)
-    raise ValueError(f"Unknown agent “{agent}”. Use “{SEARCH_AGENT}” or “{RULE_AGENT}”.")
-
-
-RULES_TEXT = (
-    "1. Stop was pressed: end.\n"
-    "2. Continue was pressed: continue.\n"
-    "3. The expression is unclear (no face, low confidence, or an emotion in the “unsure” group): wait.\n"
-    "4. The person looks uneasy: ask permission.\n"
-    "5. Otherwise (the person looks at ease): continue."
-)
+def describe_rules() -> str:
+    """The if-then rules in plain words, in the order they are tried."""
+    return "\n".join(f"{number}. {condition[0].upper()}{condition[1:]}: {action}."
+                     for number, condition, _, action, _ in RULES)
 
 
 def describe_model(settings: PlannerSettings) -> str:
-    """The search problem in plain words, for the window and the saved report."""
+    """The search problem in plain words, for the planner settings window and the session log."""
     groups = {comfort: [e for e, c in settings.comfort.items() if c == comfort] for comfort in COMFORTS}
     listed = "; ".join(f"{comfort}: {', '.join(names) if names else 'none'}" for comfort, names in groups.items())
     repeats = 0
