@@ -1,4 +1,4 @@
-"""Measure the model on a labeled test set.
+"""Run the model on a set of photos and, where they have labels, measure it.
 
 The rule is the one from the project milestone and the training notebook:
 a labeled face counts as correct only when one detection matches it (their boxes
@@ -12,6 +12,9 @@ Two kinds of test set are understood: YOLO format (boxes in .txt files) and one
 folder per emotion (the usual layout of emotion datasets, where every picture is
 one face and has no box). The second kind is what an independent test set will
 most likely look like.
+
+Photos can also be chosen one by one. A photo without a label is still run through
+the model and listed with what the model found, but it counts in no number.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -31,7 +35,7 @@ import yaml
 
 from . import config
 from .detector import Detection, EmotionDetector, box_iou
-from .theme import emotion_key
+from .theme import EMOTION_COLORS, emotion_key
 
 # ----------------------------------------------------------------------------
 # Dataset loading
@@ -41,6 +45,7 @@ from .theme import emotion_key
 ROLE_TEST_SPLIT = "Test split of the training data"
 ROLE_INDEPENDENT = "Independent test set"
 ROLES = (ROLE_TEST_SPLIT, ROLE_INDEPENDENT)
+CHOSEN = "chosen photos"  # the one split of a set of photos chosen one by one
 
 
 @dataclass
@@ -50,6 +55,7 @@ class Dataset:
     names: list[str] | None = None  # class names from data.yaml or the folder names (None when unknown)
     # Only for "one folder per emotion" datasets: image -> index into `names`.
     image_labels: dict[Path, int] | None = None
+    chosen: bool = False  # photos chosen one by one: one without a label is listed, not scored
 
     @property
     def kind(self) -> str:
@@ -125,11 +131,7 @@ def load_dataset(path: str | Path) -> Dataset:
         data = yaml.safe_load(path.read_text()) or {}
         root = path.parent
         base = root / str(data["path"]) if data.get("path") else root
-        raw_names = data.get("names")
-        if isinstance(raw_names, dict):
-            names = [str(raw_names[k]) for k in sorted(raw_names)]
-        elif isinstance(raw_names, list):
-            names = [str(n) for n in raw_names]
+        names = _names_in(data)
         for key, split in (("test", "test"), ("val", "valid"), ("train", "train")):
             entry = data.get(key)
             folder = _find_split_folder(base, str(entry)) if isinstance(entry, str) else None
@@ -161,6 +163,67 @@ def load_dataset(path: str | Path) -> Dataset:
     if not splits:
         raise ValueError(f"No images found in {path}")
     return Dataset(root=root, splits=splits, names=names)
+
+
+def _names_in(data: dict) -> list[str] | None:
+    """The class names of a data.yaml, in class-id order."""
+    raw_names = data.get("names")
+    if isinstance(raw_names, dict):
+        return [str(raw_names[k]) for k in sorted(raw_names)]
+    if isinstance(raw_names, list):
+        return [str(n) for n in raw_names]
+    return None
+
+
+def _names_above(image: Path) -> list[str] | None:
+    """Class names from the data.yaml of the dataset a photo comes from, looked for up to three folders above."""
+    for folder in list(image.parents)[:3]:
+        if (folder / "data.yaml").is_file():
+            try:
+                return _names_in(yaml.safe_load((folder / "data.yaml").read_text()) or {})
+            except (OSError, yaml.YAMLError):
+                return None
+    return None
+
+
+def dataset_from_photos(paths: list[str | Path]) -> Dataset:
+    """Photos chosen one by one, with whatever labels can be found for them.
+
+    Label files (YOLO format, next to the photo or in a labels folder) are used
+    when at least one photo has one. The class names then come from the data.yaml
+    of the dataset the photos were taken from, and without one the class numbers
+    are read as the model's own. With no label file at all, a photo in a folder
+    named after an emotion has that emotion. Any other photo has no label.
+    """
+    images = sorted({Path(p).expanduser() for p in paths if Path(p).suffix.lower() in config.IMAGE_SUFFIXES})
+    if not images:
+        raise ValueError("No images were chosen.")
+    try:
+        root = Path(os.path.commonpath([str(image.parent) for image in images]))
+    except ValueError:  # photos from different drives
+        root = images[0].parent
+    with_file = [image for image in images if label_file_for(image).is_file()]
+    if with_file:
+        return Dataset(root, {CHOSEN: images}, _names_above(with_file[0]), chosen=True)
+    folders = sorted({image.parent.name for image in images if emotion_key(image.parent.name) in EMOTION_COLORS})
+    if folders:
+        labels = {image: folders.index(image.parent.name) for image in images if image.parent.name in folders}
+        return Dataset(root, {CHOSEN: images}, folders, labels, chosen=True)
+    return Dataset(root, {CHOSEN: images}, chosen=True)
+
+
+def unlabeled_images(dataset: Dataset, images: list[Path]) -> set[Path]:
+    """The images that have no label to compare with: what the model finds in them is listed, not scored.
+
+    In a YOLO dataset an image without a label file means "no face here", as it
+    does for Ultralytics, and a detection in it is an error. A missing file is a
+    missing label only when the photos were chosen one by one, or when not one
+    image of the set has a label file.
+    """
+    if dataset.image_labels is not None:
+        return {image for image in images if image not in dataset.image_labels}
+    without = {image for image in images if not label_file_for(image).is_file()}
+    return without if dataset.chosen or len(without) == len(images) else set()
 
 
 def label_file_for(image: Path) -> Path:
@@ -276,7 +339,8 @@ def score_image(
         det_index = int(matched[face_index])
         if det_index >= 0:
             det = detections[det_index]
-            faces.append(FaceOutcome(true_id, det.class_id, det.confidence, float(overlaps[face_index, det_index])))
+            faces.append(FaceOutcome(true_id, det.class_id, det.confidence, float(overlaps[face_index, det_index]),
+                                     det))
         else:
             faces.append(FaceOutcome(true_id, None))
     used = set(matched[matched >= 0].tolist())
@@ -294,7 +358,7 @@ def score_whole_image(true_id: int, detections: list[Detection]) -> tuple[list["
     if not detections:
         return [FaceOutcome(true_id, None)], []
     best = max(detections, key=lambda d: d.confidence)
-    return [FaceOutcome(true_id, best.class_id, best.confidence, float("nan"))], []
+    return [FaceOutcome(true_id, best.class_id, best.confidence, float("nan"), best)], []
 
 
 def add_to_matrix(matrix: np.ndarray, faces: list["FaceOutcome"], extra: list[Detection]) -> None:
@@ -368,6 +432,7 @@ class FaceOutcome:
     predicted_id: int | None  # None = the face was not detected
     confidence: float = 0.0
     iou: float = 0.0
+    detection: Detection | None = None  # the detection that was matched to the face
 
     @property
     def correct(self) -> bool:
@@ -383,6 +448,8 @@ class ImageRecord:
     extra: list[Detection]  # detections that match no labeled face
     latency_ms: float
     in_class_folder: bool = False  # the dataset has one folder per emotion
+    labeled: bool = True  # False: nothing to compare with, the detections are only listed
+    candidates: list[Detection] = field(default_factory=list)  # every box of the model, also the weak ones
 
     @property
     def name(self) -> str:
@@ -392,6 +459,53 @@ class ImageRecord:
     @property
     def has_error(self) -> bool:
         return bool(self.extra) or any(not face.correct for face in self.faces)
+
+
+def photo_rows(record: ImageRecord) -> list[tuple[Detection | None, int | None, str]]:
+    """One photo face by face: (what the model found or None, the true class id or None, the outcome).
+
+    The outcomes are those of predictions.csv: correct, wrong emotion, missed, extra
+    detection and no label. A further detection in a photo from a one-folder-per-
+    emotion dataset is "not counted": there is no box to judge it by.
+    """
+    def largest_first(detections: list[Detection]) -> list[Detection]:
+        return sorted(detections, key=lambda det: det.area, reverse=True)
+
+    if not record.labeled:
+        return [(det, None, "no label") for det in largest_first(record.detections)]
+    rows: list[tuple[Detection | None, int | None, str]] = []
+    for face in record.faces:
+        outcome = "correct" if face.correct else ("missed" if face.predicted_id is None else "wrong emotion")
+        rows.append((face.detection, face.true_id, outcome))
+    rows += [(det, None, "extra detection") for det in largest_first(record.extra)]
+    judged = {id(det) for det, _, _ in rows if det is not None}
+    rows += [(det, None, "not counted") for det in largest_first(record.detections) if id(det) not in judged]
+    return rows
+
+
+def photo_verdict(record: ImageRecord) -> str:
+    """One photo in a sentence or two: how the model did on it."""
+    if not record.labeled:
+        if not record.detections:
+            return "No label for this photo. The model found no face in it."
+        return "No label for this photo, so what the model found is listed and not judged."
+    faces = len(record.faces)
+    correct = sum(face.correct for face in record.faces)
+    wrong = sum(face.predicted_id is not None and not face.correct for face in record.faces)
+    missed = sum(face.predicted_id is None for face in record.faces)
+    if faces == 0:
+        text = "This photo is labeled as having no face."
+    elif faces == 1:
+        text = "The labeled face: " + ("correct." if correct else "wrong emotion." if wrong else "not detected.")
+    else:
+        text = f"{correct} of {faces} labeled faces correct."
+        text += f" {wrong} with the wrong emotion." if wrong else ""
+        text += f" {missed} not detected." if missed else ""
+    if len(record.extra) == 1:
+        text += " 1 detection matches no labeled face."
+    elif record.extra:
+        text += f" {len(record.extra)} detections match no labeled face."
+    return text
 
 
 @dataclass
@@ -404,6 +518,11 @@ class EvaluationResult:
     @property
     def n(self) -> int:
         return len(self.names)
+
+    @property
+    def unlabeled(self) -> int:
+        """Images that had no label: they were run and listed, and count in no number."""
+        return sum(not record.labeled for record in self.records)
 
     @property
     def faces(self) -> np.ndarray:
@@ -517,6 +636,7 @@ class EvaluationResult:
         return {
             **self.settings,
             "images": len(self.records),
+            "images_without_label": self.unlabeled,
             "faces": self.total_faces,
             "correct": int(self.correct.sum()),
             "overall_accuracy": self.overall_accuracy,
@@ -549,11 +669,14 @@ def evaluate(
     should_stop: Callable[[], bool] | None = None,
     settings: dict | None = None,
     image_labels: dict[Path, int] | None = None,
+    unlabeled: set[Path] | frozenset[Path] = frozenset(),
 ) -> EvaluationResult:
     """Run the model on every image and compare its detections with the labels.
 
     With `image_labels` (image -> dataset class id) the dataset has one emotion per
-    image and no boxes: the whole image is the face, see `score_whole_image`.
+    image and no boxes: the whole image is the face, see `score_whole_image`. The
+    images in `unlabeled` have nothing to compare with: they are run and listed,
+    and count in no number.
     """
     n = detector.n_classes
     names = [detector.names[i] for i in range(n)]
@@ -569,7 +692,10 @@ def evaluate(
         if frame is None:
             continue
         height, width = frame.shape[:2]
-        if image_labels is None:
+        labeled = path not in unlabeled
+        if not labeled:
+            labels = []
+        elif image_labels is None:
             labels = [(class_map[c], box) for c, box in read_labels(path, width, height) if c in class_map]
         elif image_labels.get(path) in class_map:
             labels = [(class_map[image_labels[path]], (0.0, 0.0, float(width), float(height)))]
@@ -580,13 +706,16 @@ def evaluate(
         result = detector.predict(frame, confidence=confidence, one_box_per_face=False)
         detections = [d for d in result.detections if d.confidence > confidence]
 
-        if image_labels is None:
+        if not labeled:
+            faces, extra = [], []
+        elif image_labels is None:
             faces, extra = score_image(labels, detections, iou_threshold)
         else:
             faces, extra = score_whole_image(labels[0][0], detections)
         add_to_matrix(matrix, faces, extra)
 
-        records.append(ImageRecord(path, faces, labels, detections, extra, result.total_ms, image_labels is not None))
+        records.append(ImageRecord(path, faces, labels, detections, extra, result.total_ms, image_labels is not None,
+                                   labeled, result.candidates))
         if on_progress:
             on_progress(index + 1, len(images))
 
@@ -651,6 +780,12 @@ def save_report(result: EvaluationResult, folder: Path) -> Path:
                 writer.writerow(
                     [record.name, "", det.label, f"{det.confidence:.4f}", "", "extra detection", f"{record.latency_ms:.2f}"]
                 )
+            if not record.labeled:  # nothing to compare with: what the model found, one row per detection
+                for det in record.detections:
+                    writer.writerow([record.name, "", det.label, f"{det.confidence:.4f}", "", "no label",
+                                     f"{record.latency_ms:.2f}"])
+                if not record.detections:
+                    writer.writerow([record.name, "", "", "", "", "no label, no face found", f"{record.latency_ms:.2f}"])
     return folder
 
 

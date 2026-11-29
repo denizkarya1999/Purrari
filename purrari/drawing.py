@@ -77,8 +77,8 @@ def render(
 
     for name, box in true_faces or []:
         x1, y1, x2, y2 = (v * scale for v in box)
-        draw.rectangle((x1, y1, x2, y2), outline="#ffffff", width=line + 1)
-        _tag(draw, f"True: {theme.display_name(name)}", x1, y2 + font.size + 10, "#ffffff", font, image.size)
+        draw.rectangle((x1, y1, x2, y2), outline=theme.ON_FILL, width=line + 1)
+        _tag(draw, f"True: {theme.display_name(name)}", x1, y2 + font.size + 10, theme.ON_FILL, font, image.size)
 
     for det in sorted(detections, key=lambda d: d.confidence):  # most confident drawn last, on top
         color = theme.color_for(det.label, det.class_id, n_classes)

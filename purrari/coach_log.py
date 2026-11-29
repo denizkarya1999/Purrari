@@ -1,7 +1,7 @@
-"""The Coach's session log: what is written down for a step, the text file, and reading it back.
+"""The session log: what is written down for a step, the text file, and reading it back.
 
-Each agent runs its own exchange on the same camera input and the same button
-presses. The log is a plain text file. After a few lines about the session it has
+Each agent runs its own exchange on the same input: the camera and the button
+presses in the Coach tab, or a video in the file tab. The log is a plain text file. After a few lines about the session it has
 one block per logged step: what the camera showed, and then for each agent, apart
 from the other, where its own exchange stands, the action it decided on and how it
 got there. The Action comparison tab reads the same file.
@@ -12,7 +12,7 @@ A step in memory is a dict with these keys:
     emotion, confidence, looks            what the camera showed ("" = no face)
     person                                "" (nothing), "continue" or "stop"
     agents                                agent name -> what that agent did (below), or None when not logged
-    on_screen                             the agent whose advice was shown large
+    on_screen                             the agent whose advice was shown large ("" for a video: none was)
     camera_to_advice_ms                   None when unknown
 
 What one agent did at a step:
@@ -169,10 +169,9 @@ def step_lines(row: dict) -> list[str]:
     ]
     for agent in AGENTS:
         lines += _agent_lines(agent, row["agents"].get(agent))
-    lines += [
-        f"  Agents: {'not compared' if same is None else ('same' if same else 'differ')}",
-        f"  On screen: {row['on_screen']}",
-    ]
+    lines.append(f"  Agents: {'not compared' if same is None else ('same' if same else 'differ')}")
+    if row.get("on_screen"):
+        lines.append(f"  On screen: {row['on_screen']}")
     delay = row.get("camera_to_advice_ms")
     if delay is not None and math.isfinite(delay):
         lines.append(f"  Camera to advice: {delay:.0f} ms")
@@ -299,7 +298,8 @@ def parse_log(text: str) -> tuple[list[str], list[dict]]:
                              "cannot be read: save a new one in the Coach tab.")
 
     if not rows:
-        raise ValueError("No steps found. Choose a session log saved with “Save session log…” in the Coach tab.")
+        raise ValueError("No steps found. Choose a log saved with “Save session log…” in the Coach tab or with "
+                         "“Save action log…” for a video.")
     while notes and not notes[-1].strip():
         notes.pop()
     return notes, rows

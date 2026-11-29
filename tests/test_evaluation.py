@@ -1,5 +1,6 @@
 """Tests for the evaluation maths. Run with: python3 -m unittest discover tests"""
 
+import csv
 import math
 import tempfile
 import unittest
@@ -10,21 +11,27 @@ import numpy as np
 
 from purrari.detector import Detection, box_iou, emotion_scores, merge_same_face
 from purrari.evaluation import (
+    CHOSEN,
     EvaluationResult,
+    ImageRecord,
     add_to_matrix,
     compare_summaries,
+    dataset_from_photos,
     difference_interval,
     evaluate,
     load_dataset,
     load_summary,
     map_classes,
     match_faces,
+    photo_rows,
+    photo_verdict,
     read_labels,
     save_report,
     save_test_set_comparison,
     score_image,
     score_whole_image,
     unknown_classes,
+    unlabeled_images,
     wilson_interval,
 )
 
@@ -78,6 +85,33 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(matrix[3, 1], 1)  # predicted 3, true 1
         self.assertEqual(matrix[4, 2], 1)  # missed
         self.assertEqual(matrix[1, 4], 1)  # extra detection
+
+    def test_a_photo_is_listed_face_by_face(self):
+        labels = [(0, (0, 0, 100, 100)), (1, (200, 0, 300, 100)), (2, (400, 0, 500, 100))]
+        right, wrong, nowhere = (det((0, 0, 100, 100), 0, 0.9), det((200, 0, 300, 100), 3, 0.8),
+                                 det((700, 700, 800, 800), 1, 0.6))
+        faces, extra = score_image(labels, [right, wrong, nowhere], 0.45)
+        self.assertEqual([face.detection for face in faces], [right, wrong, None])  # each face keeps its detection
+        record = ImageRecord(Path("a.png"), faces, labels, [right, wrong, nowhere], extra, 5.0)
+        self.assertEqual(photo_rows(record), [(right, 0, "correct"), (wrong, 1, "wrong emotion"), (None, 2, "missed"),
+                                              (nowhere, None, "extra detection")])
+        self.assertEqual(photo_verdict(record), "1 of 3 labeled faces correct. 1 with the wrong emotion. "
+                                                "1 not detected. 1 detection matches no labeled face.")
+
+        one = ImageRecord(Path("b.png"), faces[:1], labels[:1], [right], [], 5.0)
+        self.assertEqual(photo_verdict(one), "The labeled face: correct.")
+        empty = ImageRecord(Path("c.png"), [], [], [nowhere], [nowhere], 5.0)
+        self.assertEqual(photo_verdict(empty), "This photo is labeled as having no face. "
+                                               "1 detection matches no labeled face.")
+
+    def test_a_photo_without_a_label_lists_its_detections_largest_first(self):
+        small, large = det((0, 0, 10, 10), 6, 0.9), det((0, 0, 50, 50), 0, 0.4)
+        record = ImageRecord(Path("a.png"), [], [], [small, large], [], 5.0, labeled=False)
+        self.assertEqual(photo_rows(record), [(large, None, "no label"), (small, None, "no label")])
+        self.assertIn("listed and not judged", photo_verdict(record))
+        nothing = ImageRecord(Path("b.png"), [], [], [], [], 5.0, labeled=False)
+        self.assertEqual((photo_rows(nothing), photo_verdict(nothing)),
+                         ([], "No label for this photo. The model found no face in it."))
 
     def test_same_matrix_as_ultralytics(self):
         """Random boxes: our confusion matrix must equal the Ultralytics one."""
@@ -209,10 +243,6 @@ class DatasetTests(unittest.TestCase):
             map_classes(["Finger"], model_names)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FakeDetector:
     """Stands in for the model: the brightness of the test image decides what it 'detects'.
 
@@ -288,6 +318,13 @@ class FolderDatasetTests(unittest.TestCase):
         self.assertEqual((faces[0].confidence, extra), (0.9, []))
         self.assertIsNone(score_whole_image(4, [])[0][0].predicted_id)
 
+    def test_further_detections_in_a_folder_photo_are_listed_as_not_counted(self):
+        weak, best = det((0, 0, 5, 5), 6, 0.3), det((0, 0, 9, 9), 4, 0.9)
+        faces, extra = score_whole_image(4, [weak, best])
+        record = ImageRecord(Path("happy/a.png"), faces, [(4, (0, 0, 9, 9))], [weak, best], extra, 5.0, True)
+        self.assertEqual(photo_rows(record), [(best, 4, "correct"), (weak, None, "not counted")])
+        self.assertEqual(photo_verdict(record), "The labeled face: correct.")
+
     def test_evaluate_on_a_folder_dataset(self):
         with tempfile.TemporaryDirectory() as folder:
             self._make(Path(folder))
@@ -307,6 +344,91 @@ class FolderDatasetTests(unittest.TestCase):
             self.assertEqual(summary["faces"], 5)
             self.assertEqual(len(summary["per_emotion"]), 8)
             self.assertNotIn("NaN", (saved / "summary.json").read_text())
+
+
+class ChosenPhotosTests(unittest.TestCase):
+    """Photos chosen one by one: scored where a label can be found, only listed where not."""
+
+    def test_photos_without_a_label_are_run_and_listed_but_count_in_no_number(self):
+        with tempfile.TemporaryDirectory() as folder:
+            trip = Path(folder) / "trip"
+            write_gray(trip / "a.png", 10)
+            write_gray(trip / "b.png", 0)
+            (trip / "notes.txt").write_text("not a photo")
+            dataset = dataset_from_photos([trip / "b.png", trip / "a.png", trip / "notes.txt", trip / "a.png"])
+            images = dataset.splits[CHOSEN]
+            self.assertEqual([image.name for image in images], ["a.png", "b.png"])  # once each, photos only
+            self.assertEqual((dataset.root, dataset.names, dataset.image_labels, dataset.chosen),
+                             (trip, None, None, True))
+            unlabeled = unlabeled_images(dataset, images)
+            self.assertEqual(unlabeled, set(images))
+
+            detector = FakeDetector()
+            result = evaluate(detector, images, map_classes(None, detector.names), unlabeled=unlabeled)
+            self.assertEqual((len(result.records), result.unlabeled, result.total_faces), (2, 2, 0))
+            self.assertEqual(int(result.matrix.sum()), 0)  # a detection in a photo without a label is no error
+            self.assertEqual([(len(r.detections), r.labeled, r.has_error) for r in result.records],
+                             [(2, False, False), (0, False, False)])
+            self.assertTrue(all(det in result.records[0].candidates for det in result.records[0].detections))
+            saved = save_report(result, Path(folder) / "report")
+            with open(saved / "predictions.csv", newline="") as file:
+                rows = [(row["image"], row["predicted_emotion"], row["outcome"]) for row in csv.DictReader(file)]
+            self.assertEqual(rows, [("a.png", "0", "no label"), ("a.png", "6", "no label"),
+                                    ("b.png", "", "no label, no face found")])
+            self.assertEqual(load_summary(saved)["images_without_label"], 2)
+
+    def test_label_files_are_used_for_the_photos_that_have_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write_gray(root / "test" / "images" / "a.png", 10)  # the model will say Happy
+            write_gray(root / "test" / "images" / "b.png", 50)
+            (root / "test" / "labels").mkdir()
+            (root / "test" / "labels" / "a.txt").write_text("1 0.5 0.5 1 1\n")  # class 1 of the dataset: Happy
+            (root / "data.yaml").write_text("names: ['Angry', 'Happy']\n")
+            dataset = dataset_from_photos([root / "test" / "images" / "a.png", root / "test" / "images" / "b.png"])
+            images = dataset.splits[CHOSEN]
+            self.assertEqual(dataset.names, ["Angry", "Happy"])  # from the data.yaml two folders above
+            unlabeled = unlabeled_images(dataset, images)
+            self.assertEqual([image.name for image in unlabeled], ["b.png"])
+
+            detector = FakeDetector()
+            result = evaluate(detector, images, map_classes(dataset.names, detector.names), unlabeled=unlabeled)
+            self.assertEqual((len(result.records), result.unlabeled, result.total_faces), (2, 1, 1))
+            self.assertEqual((int(result.correct.sum()), result.extra_detections), (1, 1))  # a.png alone is scored
+
+    def test_a_folder_named_after_an_emotion_is_a_label(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write_gray(root / "happy" / "1.png", 10)  # found, and right
+            write_gray(root / "Angry" / "1.png", 0)  # not detected
+            write_gray(root / "misc" / "1.png", 30)  # no label: "misc" is no emotion
+            dataset = dataset_from_photos([root / "happy" / "1.png", root / "Angry" / "1.png", root / "misc" / "1.png"])
+            images = dataset.splits[CHOSEN]
+            self.assertEqual((dataset.root, dataset.names), (root, ["Angry", "happy"]))
+            unlabeled = unlabeled_images(dataset, images)
+            self.assertEqual(unlabeled, {root / "misc" / "1.png"})
+
+            detector = FakeDetector()
+            result = evaluate(detector, images, map_classes(dataset.names, detector.names),
+                              image_labels=dataset.image_labels, unlabeled=unlabeled)
+            self.assertEqual((len(result.records), result.unlabeled, result.total_faces), (3, 1, 2))
+            self.assertEqual((int(result.correct.sum()), result.missed), (1, 1))
+
+    def test_in_a_dataset_a_missing_label_file_means_no_face_unless_every_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("a.png", "b.png"):
+                write_gray(root / "test" / "images" / name, 10)
+                write_gray(root / "valid" / "images" / name, 10)
+            (root / "test" / "labels").mkdir()
+            (root / "test" / "labels" / "a.txt").write_text("0 0.5 0.5 1 1\n")
+            dataset = load_dataset(root)
+            self.assertEqual(unlabeled_images(dataset, dataset.splits["test"]), set())  # b.png: no face, as in Ultralytics
+            self.assertEqual(unlabeled_images(dataset, dataset.splits["valid"]), set(dataset.splits["valid"]))
+
+    def test_choosing_no_photo_is_refused(self):
+        with self.assertRaises(ValueError):
+            dataset_from_photos(["notes.txt"])
 
 
 class TwoTestSetsTests(unittest.TestCase):
@@ -359,3 +481,7 @@ class TwoTestSetsTests(unittest.TestCase):
             text = path.read_text()
             self.assertIn("# second: Independent test set, /data/b", text)
             self.assertIn("Happy,100,80,0.8,", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

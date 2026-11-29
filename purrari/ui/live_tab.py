@@ -55,11 +55,10 @@ class LiveTab(ttk.Frame):
         names = [("fps", "Frames per second"), ("latency", "Camera to screen"), ("inference", "Model time"),
                  ("frames", "Frames"), ("raw_changes", "Label changes, each frame"),
                  ("smooth_changes", "Label changes, averaged")]
-        for index, (key, label) in enumerate(names):
-            tile = StatTile(session.body, label, compact=True)
-            tile.grid(row=0, column=index, sticky="nw", padx=(0, px(14)))
-            self.tiles[key] = tile
-        session.body.columnconfigure(tuple(range(len(names))), weight=1)
+        flow = FlowRow(session.body, gap=44)  # wraps in a narrow window, so every tile keeps its whole label
+        flow.pack(fill="x")
+        for key, label in names:
+            self.tiles[key] = flow.add(StatTile(flow, label, compact=True))
 
         controls = Card(self, padding=10)
         controls.grid(row=2, column=0, sticky="ew", pady=(px(10), 0))

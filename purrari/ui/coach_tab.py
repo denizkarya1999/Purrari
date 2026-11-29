@@ -6,11 +6,8 @@ stand for what the person says.
 
 Both agents decide at every step, each one apart from the other: uniform-cost
 search and the if-then rules each run their own exchange on the same camera input
-and the same button presses. At a step each agent's own action counts as taken in
-its own exchange: "continue" moves it to the next stage, "ask permission" leaves a
-question open, and so on. So after the agents differ, each one goes on from the
-state its own choice led to. A press on Continue or Stop is a step of its own, at
-once. A switch chooses whose advice is shown large on screen.
+and the same button presses (see session.Session). A press on Continue or Stop is a
+step of its own, at once. A switch chooses whose advice is shown large on screen.
 
 Two options choose whose actions are written down: the search agent's, the
 rules', both (the default) or neither. They change the steps table and the saved
@@ -20,59 +17,38 @@ place the user chooses.
 
 from __future__ import annotations
 
-import json
 import math
 import queue
 import time
 import tkinter as tk
 from collections import deque
 from datetime import datetime
-from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 import numpy as np
 
 from .. import coach_log, config, drawing, planner, theme
 from ..detector import emotion_scores
-from ..planner import InteractionState, Observation
+from ..planner import Observation
+from ..session import Session
 from ..smoothing import EmotionSmoother, pick_label
 from ..theme import px
 from ..video import VideoWorker
 from .planner_dialog import open_planner_settings
+from .steps import AGENT_TITLES, StepsTable, save_log, steps_summary, title_of
 from .widgets import ActionGlyph, BarList, Card, FlowRow, ImageView, StageTrack, labeled_scale
 
 PANEL_REFRESH_SECONDS = 0.12
-ACTION_TITLES = {planner.WAIT: "Wait", planner.ASK: "Ask permission", planner.CONTINUE: "Continue", planner.END: "End"}
-AGENT_TITLES = {planner.SEARCH_AGENT: "Uniform-cost search", planner.RULE_AGENT: "If-then rules"}
 AGENT_ON_SCREEN = {planner.SEARCH_AGENT: "The advice of uniform-cost search is now on screen.",
                    planner.RULE_AGENT: "The advice of the if-then rules is now on screen."}
 AGENT_STATE_TITLES = {planner.SEARCH_AGENT: "State of the search agent's exchange",
                       planner.RULE_AGENT: "State of the rules' exchange"}
 AGENT_GOES_ON = {planner.SEARCH_AGENT: "Uniform-cost search goes on with its own exchange.",
                  planner.RULE_AGENT: "The if-then rules go on with their own exchange."}
-OVER_TITLES = {coach_log.ENDED: "Ended", coach_log.FINISHED: "Finished"}
 AGENT_NOT_LOGGED = {planner.SEARCH_AGENT: "The actions of uniform-cost search are not logged from now on.",
                     planner.RULE_AGENT: "The actions of the if-then rules are not logged from now on."}
 AGENT_LOGGED = {planner.SEARCH_AGENT: "The actions of uniform-cost search are logged from now on.",
                 planner.RULE_AGENT: "The actions of the if-then rules are logged from now on."}
-DIFFER_BACKGROUND = "#fdf3d8"
-
-
-def title_of(action: str | None) -> str:
-    return ACTION_TITLES.get(action, "–")
-
-
-def agent_cells(entry: dict | None) -> tuple[str, str]:
-    """The two table cells of one agent at a step: the stage of its own exchange, and its action."""
-    if entry is None:
-        return "–", coach_log.NOT_LOGGED
-    if entry["action"] is None:
-        return OVER_TITLES[entry["outcome"]], "–"
-    return entry["stage"].capitalize(), title_of(entry["action"])
-
-
-def agents_cell(same: bool | None) -> str:
-    return "–" if same is None else ("Same" if same else "Differ")
 
 
 class CoachTab(ttk.Frame):
@@ -93,8 +69,6 @@ class CoachTab(ttk.Frame):
         self.smoother: EmotionSmoother | None = None
         self.class_names: list[str] = []
         self.last_image = None
-        self.log: list[dict] = []
-        self.log_folder: Path | None = None  # where the last log was saved; the next dialog opens there
         self._reset_session()
         self._build()
         for variable in (app.confidence, app.one_box, self.mirror, self.zoom, self.smoothing_seconds):
@@ -105,7 +79,6 @@ class CoachTab(ttk.Frame):
             variable.trace_add("write", lambda *_, agent=agent: self._logging_changed(agent))
         self._sync_settings()
         self.refresh_model()
-        self._decide()
         self._update_panel()
         self.after(15, self._poll)
 
@@ -130,27 +103,9 @@ class CoachTab(ttk.Frame):
         ttk.Label(heading, text="Steps of this session", style="CardHeading.TLabel").pack(side="left")
         self.session_label = ttk.Label(heading, text="", style="CardMuted.TLabel")
         self.session_label.pack(side="right")
-        # Each agent has its own stage and action: after they differ, their exchanges are not at the same point.
-        columns = [("step", "Step", 48), ("time", "Time", 60), ("emotion", "Emotion", 110), ("looks", "Looks", 64),
-                   ("person", "Person said", 98), ("search_stage", "Search stage", 106),
-                   ("search", "Search action", 116), ("rules_stage", "Rules stage", 106),
-                   ("rules", "Rules action", 116), ("agents", "Agents", 68)]
-        table = ttk.Frame(steps.body, style="Card.TFrame")
-        table.pack(fill="x")
-        self.table = ttk.Treeview(table, columns=[c for c, _, _ in columns], show="headings", height=5,
-                                  selectmode="none")
-        for key, title, width in columns:
-            self.table.heading(key, text=title, anchor="w")
-            # Wide enough for the longest value, so a narrow window scrolls sideways and cuts nothing.
-            self.table.column(key, width=px(width), minwidth=px(width), anchor="w", stretch=True)
-        self.table.tag_configure("differ", background=DIFFER_BACKGROUND)
-        scroll = ttk.Scrollbar(table, orient="vertical", command=self.table.yview)
-        sideways = ttk.Scrollbar(table, orient="horizontal", command=self.table.xview)
-        self.table.configure(yscrollcommand=scroll.set, xscrollcommand=sideways.set)
-        table.columnconfigure(0, weight=1)
-        self.table.grid(row=0, column=0, sticky="ew")
-        scroll.grid(row=0, column=1, sticky="ns")
-        sideways.grid(row=1, column=0, sticky="ew")
+        self.table = StepsTable(steps.body, ("step", "time", "emotion", "looks", "person", "search_stage", "search",
+                                             "rules_stage", "rules", "agents"))
+        self.table.pack(fill="x")
 
         # --- controls ---
         controls = Card(self, padding=10)
@@ -290,26 +245,13 @@ class CoachTab(ttk.Frame):
 
     def planner_settings_changed(self) -> None:
         """The costs or emotion groups were changed: decide again with the new ones."""
-        self._observe()
-        for agent, state in self.states.items():
-            if state.stage > self.planner_settings.finished:
-                self.states[agent] = InteractionState()
-        self._decide()
+        self.session.use(self.planner_settings)
         self._update_panel()
 
     def _reset_session(self) -> None:
         """Forget the steps and start a new exchange at the first stage, one for each agent."""
-        self.states = {agent: InteractionState() for agent in planner.AGENTS}  # each agent's own exchange
-        self.advice = {agent: planner.Recommendation(None, "") for agent in planner.AGENTS}
-        self.observation = Observation()
-        self.exchange = 1
-        self.log = []
-        self.step_count = 0  # steps taken, logged or not
-        self.exchange_steps = 0  # steps taken in the current exchange
-        self.compared = 0  # logged steps at which both agents decided on an action
-        self.differ_count = 0  # ...in which the two actions differ
+        self.session = Session(self.planner_settings)
         self.latencies: deque[float] = deque(maxlen=600)
-        self.plan_times: deque[float] = deque(maxlen=600)
         self.last_latency_ms = float("nan")
         self.next_step_at: float | None = None
         self.started_at = time.perf_counter()
@@ -331,7 +273,7 @@ class CoachTab(ttk.Frame):
         text = self.camera.get().strip()
         source: int | str = int(text) if text.isdigit() else text
         self._reset_session()
-        self.table.delete(*self.table.get_children())
+        self.table.clear()
         self.smoother.reset()
         self.worker = VideoWorker(source, detector, self.settings, live=True)
         self.worker.start()
@@ -340,7 +282,6 @@ class CoachTab(ttk.Frame):
         for button in (self.continue_button, self.stop_button, self.step_button):
             button.configure(state="normal")
         self.log_button.configure(state="disabled")
-        self._decide()
         self._update_panel()
         self.app.set_status(f"Coach is running on camera {text}.")
 
@@ -352,7 +293,7 @@ class CoachTab(ttk.Frame):
             self.start_button.configure(text="Start coach")
             for button in (self.continue_button, self.stop_button, self.step_button):
                 button.configure(state="disabled")
-            self.log_button.configure(state="normal" if self.log else "disabled")
+            self.log_button.configure(state="normal" if self.session.log else "disabled")
             self._update_panel()
             self.app.set_status("Coach stopped.")
 
@@ -394,10 +335,8 @@ class CoachTab(ttk.Frame):
         scores = emotion_scores(result.main_face, result.candidates, n)
         averaged = self.smoother.update(scores, packet.grabbed_at)
         label = pick_label(averaged, self.settings["confidence"])
-        self.observation = (Observation(detector.names[label], float(averaged[label])) if label is not None
-                            else Observation())
-        self._observe()
-        self._decide()
+        self.session.see(Observation(detector.names[label], float(averaged[label])) if label is not None
+                         else Observation())
 
         now = time.perf_counter()
         self.last_latency_ms = (now - packet.grabbed_at) * 1000  # frame read -> recommendation ready and drawn
@@ -406,24 +345,6 @@ class CoachTab(ttk.Frame):
             self.step("timer")
         if now - self._panel_updated >= PANEL_REFRESH_SECONDS:
             self._update_panel()
-
-    def _observe(self, press: str = planner.NO_PRESS) -> None:
-        """Both exchanges see the same thing: what the camera shows now and, at a press, what the person said."""
-        for agent, state in self.states.items():
-            self.states[agent] = planner.observe(state, self.observation, press, self.planner_settings)
-
-    def _decide(self) -> None:
-        """Ask each agent what to do in the state of its own exchange."""
-        started = time.perf_counter()
-        settings = self.planner_settings
-        self.advice = {planner.SEARCH_AGENT: planner.search_agent(self.states[planner.SEARCH_AGENT], settings),
-                       planner.RULE_AGENT: planner.rule_agent(self.states[planner.RULE_AGENT], settings)}
-        self.plan_times.append((time.perf_counter() - started) * 1000)
-
-    @property
-    def over(self) -> bool:
-        """True when the exchanges of both agents are over."""
-        return all(state.is_over(self.planner_settings) for state in self.states.values())
 
     def _agent_changed(self) -> None:
         """The advice of the other agent is on screen from now on. Both exchanges go on as they are."""
@@ -439,74 +360,40 @@ class CoachTab(ttk.Frame):
         self.session_label.configure(text=self.session_summary())
 
     def _schedule_step(self) -> None:
-        on = self.worker is not None and self.auto.get() and not self.over
+        on = self.worker is not None and self.auto.get() and not self.session.over
         self.next_step_at = time.perf_counter() + float(self.step_seconds.get()) if on else None
 
     def step(self, trigger: str) -> None:
         """Take each agent's own action in its own exchange, and write the step down."""
-        settings = self.planner_settings
-        if self.worker is None or self.over:
+        session, settings = self.session, self.planner_settings
+        if self.worker is None or session.over:
             return
-        seen, shown = self.observation, self.agent.get()
-        before = self.states
-        self.step_count += 1
-        self.exchange_steps += 1
+        before = session.states
         # With an option off the agent still acts, but what it did is not written down.
         logged = tuple(agent for agent in planner.AGENTS if self.logged[agent].get())
-        self.states, entries = coach_log.take_step(before, self.advice, settings, logged)
+        row = session.step(trigger, time.perf_counter() - self.started_at, self.agent.get(), logged,
+                           self.last_latency_ms)
+        if row:  # with both options off the step is taken but not written down
+            self.table.add(row)
 
-        if coach_log.worth_writing(entries):  # with both options off the step is taken but not written down
-            row = {  # the keys are described in coach_log
-                "exchange": self.exchange,
-                "step": self.step_count,
-                "seconds": round(time.perf_counter() - self.started_at, 2),
-                "trigger": trigger,
-                "emotion": theme.display_name(seen.emotion) if seen.emotion else "",
-                "confidence": round(seen.confidence, 3),
-                "looks": before[shown].comfort,  # the same for both agents: it follows from the camera alone
-                "person": next((state.person for state in before.values() if state.person), planner.NO_PRESS),
-                "agents": entries,
-                "on_screen": shown,
-                "camera_to_advice_ms": round(self.last_latency_ms, 1),
-            }
-            self.log.append(row)
-            same = coach_log.same_action(row)  # None unless both agents decided on an action
-            if same is not None:
-                self.compared += 1
-                self.differ_count += not same
-            emotion = f"{row['emotion']} {seen.confidence:.0%}" if seen.emotion else "No face"
-            cells = [cell for agent in planner.AGENTS for cell in agent_cells(entries[agent])]
-            item = self.table.insert("", "end", tags=("differ",) if same is False else (), values=(
-                row["step"], f"{row['seconds']:.1f} s", emotion, row["looks"].capitalize(),
-                row["person"].capitalize() or "–", *cells, agents_cell(same)))
-            self.table.see(item)
-
-        self._decide()
         self._schedule_step()
         self._update_panel()
-        closed = [f"{AGENT_TITLES[agent]}: exchange {coach_log.outcome_of(self.states[agent], settings)}"
-                  for agent in planner.AGENTS
-                  if self.states[agent].is_over(settings) and not before[agent].is_over(settings)]
+        closed = [f"{AGENT_TITLES[agent]}: exchange {session.outcome(agent)}" for agent in planner.AGENTS
+                  if session.states[agent].is_over(settings) and not before[agent].is_over(settings)]
         if closed:
-            going = next((agent for agent in planner.AGENTS if not self.states[agent].is_over(settings)), None)
+            going = next((agent for agent in planner.AGENTS if not session.states[agent].is_over(settings)), None)
             self.app.set_status(".  ".join(closed) + "." + (f"  {AGENT_GOES_ON[going]}" if going else ""))
 
     def press(self, kind: str) -> None:
         """The person pressed Continue or Stop: both agents plan again and act on it at once."""
-        if self.worker is None or self.over:
+        if self.worker is None or self.session.over:
             return
-        self._observe(kind)
-        self._decide()
+        self.session.see(press=kind)
         self.step("Continue pressed" if kind == planner.SAID_CONTINUE else "Stop pressed")
 
     def restart(self) -> None:
         """Begin a new exchange at the first stage, for both agents. The steps so far stay in the log."""
-        self.states = {agent: InteractionState() for agent in planner.AGENTS}
-        self._observe()
-        if self.exchange_steps:
-            self.exchange += 1
-            self.exchange_steps = 0
-        self._decide()
+        self.session.restart()
         self._schedule_step()
         self._update_panel()
         if self.worker:
@@ -524,17 +411,17 @@ class CoachTab(ttk.Frame):
 
     def _update_panel(self) -> None:
         self._panel_updated = time.perf_counter()
-        settings, agent = self.planner_settings, self.agent.get()
+        session, settings, agent = self.session, self.planner_settings, self.agent.get()
         by_search = agent == planner.SEARCH_AGENT
         other_agent = planner.RULE_AGENT if by_search else planner.SEARCH_AGENT
-        state, acting = self.states[agent], self.advice[agent]  # the exchange and the advice that are on screen
-        search = self.advice[planner.SEARCH_AGENT]
+        state, acting = session.states[agent], session.advice[agent]  # the exchange and the advice on screen
+        search = session.advice[planner.SEARCH_AGENT]
         over = state.is_over(settings)
 
         self.state_title.configure(text=AGENT_STATE_TITLES[agent])
         self.track.set([s.capitalize() for s in settings.stages] + ["Finished"], state.stage, state.ended)
 
-        if self.worker is None and not self.step_count:
+        if self.worker is None and not session.step_count:
             self.glyph.set(None)
             self.action_label.configure(text="–")
             self.reason_label.configure(text="Start the coach to get a recommendation.")
@@ -543,7 +430,7 @@ class CoachTab(ttk.Frame):
             self.glyph.set(None)
             self.action_label.configure(text="Ended" if state.ended else "Finished")
             self.reason_label.configure(text=acting.reason)
-            self.plan_label.configure(text="“Restart exchange” begins again at the first stage." if self.over
+            self.plan_label.configure(text="“Restart exchange” begins again at the first stage." if session.over
                                       else AGENT_GOES_ON[other_agent])
         else:
             self.glyph.set(acting.action)
@@ -559,7 +446,7 @@ class CoachTab(ttk.Frame):
             self.countdown.configure(value=0)
             if self.worker is None:
                 note = "camera off"
-            elif self.over:
+            elif session.over:
                 note = "exchange over"
             else:
                 note = "use “Step now”"
@@ -567,7 +454,7 @@ class CoachTab(ttk.Frame):
         else:
             self._update_countdown()
 
-        seen = self.observation
+        seen = session.observation
         if seen.emotion:
             looks = f"{state.comfort.capitalize()}  ({theme.display_name(seen.emotion)} {seen.confidence:.0%})"
         else:
@@ -582,7 +469,7 @@ class CoachTab(ttk.Frame):
         else:
             self.facts["question"].configure(text="None")
 
-        idle = self.worker is None and not self.step_count  # nothing has been seen yet
+        idle = self.worker is None and not session.step_count  # nothing has been seen yet
         options = {} if idle else search.options
         costs = [c for c in options.values() if c is not None]
         longest = max(costs) if costs else 1.0
@@ -591,22 +478,21 @@ class CoachTab(ttk.Frame):
             cost = options.get(action)
             chosen = action == search.action
             if cost is None:
-                rows.append((title_of(action), 0.0, theme.AXIS, "not allowed" if options else "–"))
+                rows.append((title_of(action), 0.0, theme.QUIET, "not allowed" if options else "–"))
             else:
-                rows.append((title_of(action), cost / longest, theme.ACCENT if chosen else theme.AXIS,
+                rows.append((title_of(action), cost / longest, theme.ACCENT if chosen else theme.QUIET,
                              f"cost {cost:g}" + ("  ✓" if chosen else "")))
         self.options.set_rows(rows)
 
         # The agent that is not on screen, in its own exchange.
         self.why_title.configure(text="Why: cheapest plan by first action" if by_search
                                  else "Search agent, in its own exchange")
-        other, other_state = self.advice[other_agent], self.states[other_agent]
+        other = session.advice[other_agent]
         if idle:
             self.other_label.configure(text=f"{AGENT_TITLES[other_agent]}: –")
             self.other_note.configure(text="")
         elif other.action is None:
-            self.other_label.configure(
-                text=f"{AGENT_TITLES[other_agent]}: exchange {coach_log.outcome_of(other_state, settings)}")
+            self.other_label.configure(text=f"{AGENT_TITLES[other_agent]}: exchange {session.outcome(other_agent)}")
             self.other_note.configure(text="")
         else:
             compared = "" if acting.action is None else ("  (same)" if other.action == acting.action else "  (differs)")
@@ -619,84 +505,37 @@ class CoachTab(ttk.Frame):
         """The session in one line: steps, how often the agents differ, and the two timings."""
         if not self.latencies:
             return ""
-        taken, logged = self.step_count, len(self.log)
-        if logged == taken:
-            steps = "1 step" if taken == 1 else f"{taken} steps"
-        else:
-            steps = f"{logged} of {taken} steps logged"
-        if self.compared and self.compared == logged:
-            differ = f"agents differ in {self.differ_count}"
-        elif self.compared:
-            differ = f"agents differ in {self.differ_count} of {self.compared} compared"
-        else:
-            differ = "agents not compared" if taken else "agents differ in 0"
-        return (f"{steps}  ·  {differ}  ·  camera to advice "
-                f"{np.median(self.latencies):.0f} ms  ·  planning {np.median(self.plan_times):.1f} ms")
+        return (f"{steps_summary(self.session)}  ·  camera to advice {np.median(self.latencies):.0f} ms  ·  "
+                f"planning {np.median(self.session.plan_times):.1f} ms")
 
     # ----------------------------------------------------------------- saving
     def save_log(self) -> None:
         """Ask where to put the session log and write it there as a text file."""
-        if not self.log:
+        if not self.session.log:
             return
-        folder = self.log_folder if self.log_folder and self.log_folder.is_dir() else config.OUTPUTS_DIR
-        folder.mkdir(exist_ok=True)
-        chosen = filedialog.asksaveasfilename(
-            parent=self, title="Save coach session log", initialdir=str(folder), defaultextension=".txt",
-            initialfile=f"coach_session_{datetime.now():%Y%m%d_%H%M%S}.txt", filetypes=[("Text file", "*.txt")],
-        )
-        if not chosen:
-            return
-        path = coach_log.text_path(chosen)  # always a .txt file
-        if path != Path(chosen) and path.exists() and not messagebox.askyesno(
-                config.APP_NAME, f"{path.name} already exists. Replace it?", parent=self):
-            return
-        try:
-            self.write_log(path)
-        except OSError as error:
-            messagebox.showerror(config.APP_NAME, f"Could not save the log to {path}.\n\n{error}", parent=self)
-            return
-        self.log_folder = path.parent
-        self.app.set_status(f"Coach session log saved to {path}. Open it in the Action comparison tab to compare "
-                            "the agents.")
+        path = save_log(self, self.session, self.log_notes(), "Save coach session log",
+                        f"coach_session_{datetime.now():%Y%m%d_%H%M%S}.txt")
+        if path:
+            self.app.set_status(f"Coach session log saved to {path}. Open it in the Action comparison tab to compare "
+                                "the agents.")
 
-    def write_log(self, path: str | Path) -> None:
-        """The session as text: what was used, the counts and the timing, then every logged step."""
+    def log_notes(self) -> list[str]:
+        """The top of the saved log: what was used, the counts and the timing."""
         detector = self.app.detector
-        notes = [
-            "Purrari coach session log",
-            f"Saved: {datetime.now():%Y-%m-%d %H:%M:%S}",
+        setup = [
             f"Model: {detector.path.name if detector else ''}",
             f"Detection confidence threshold: {self.settings['confidence']:.2f}",
             f"Averaging window: {self.smoothing_seconds.get():.1f} s",
             f"Zoom: {self.zoom.get():.1f}x",
-            f"Planner settings: {json.dumps(self.planner_settings.to_dict())}",
-            f"Steps taken: {self.step_count}, logged: {len(self.log)}",
-            f"Logged steps at which both agents decided on an action: {self.compared}. "
-            f"The actions differ in {self.differ_count} of them.",
-            "Both agents decide at every step, each one apart from the other. Each runs its own exchange on the same "
-            "camera input and the same button presses, and its own action is taken in its own exchange. So after the "
-            "agents differ, each one goes on from the state its own choice led to.",
         ]
+        more = [f"“{coach_log.NOT_LOGGED}” means the option to log that agent's actions was off at that step.",
+                "“On screen” names the agent whose advice was shown large at that step."]
         if self.latencies:
-            notes.append(f"Camera-to-advice delay over the last {len(self.latencies)} frames: "
-                         f"median {np.median(self.latencies):.1f} ms, 95th percentile "
-                         f"{np.percentile(self.latencies, 95):.1f} ms")
-        if self.plan_times:
-            notes.append(f"Planning time (both agents): median {np.median(self.plan_times):.2f} ms")
-        notes.append("How uniform-cost search decides:")
-        notes += [f"  {line}" for line in planner.describe_model(self.planner_settings).splitlines()]
-        notes.append("How the if-then rules decide (they are tried in this order and the first one that holds "
-                     "gives the action):")
-        notes += [f"  {line}" for line in planner.describe_rules().splitlines()]
-        notes.append(f"“{coach_log.NOT_LOGGED}” means the option to log that agent's actions was off at that step.")
-        notes.append("Under each agent: where its own exchange stands, then how it reached its action. For the "
-                     "search, the plan with the cost of every action and the cheapest plan for each possible first "
-                     "action. For the rules, every rule tried.")
-        notes.append("“On screen” names the agent whose advice was shown large at that step.")
-        notes.append(f"To compare with a rubric, add a line “    {coach_log.REFERENCE_LINE}: wait” (or ask permission, "
-                     "continue, end) under an agent, next to its other lines. The Action comparison tab reads this "
-                     "file.")
-        Path(path).write_text(coach_log.log_text(self.log, notes), encoding="utf-8")
+            more.append(f"Camera-to-advice delay over the last {len(self.latencies)} frames: "
+                        f"median {np.median(self.latencies):.1f} ms, 95th percentile "
+                        f"{np.percentile(self.latencies, 95):.1f} ms")
+        return self.session.notes("Purrari coach session log", setup,
+                                  "the same camera input and the same button presses", more)
 
     def shutdown(self) -> None:
         self.stop()

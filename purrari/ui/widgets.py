@@ -12,7 +12,7 @@ from ..theme import px
 
 
 class Card(tk.Frame):
-    """A white panel with a hairline border and an optional heading."""
+    """A panel with a hairline border and an optional heading."""
 
     def __init__(self, parent, title: str | None = None, padding: int = 14, width: int | None = None):
         super().__init__(parent, background=theme.CARD, highlightbackground=theme.BORDER,
@@ -128,7 +128,7 @@ class ImageView(tk.Canvas):
     def _draw_hint(self) -> None:
         self.delete("all")
         self.create_text(
-            self.winfo_width() // 2, self.winfo_height() // 2, text=self._hint, fill="#a3a29b",
+            self.winfo_width() // 2, self.winfo_height() // 2, text=self._hint, fill=theme.MUTED,
             font=theme.FONTS.get("body"), justify="center", width=max(px(200), self.winfo_width() - px(80)),
         )
 
@@ -181,8 +181,11 @@ class Timeline(tk.Canvas):
     """Colored bands over time: which emotion was shown when.
 
     Each row is a list of (time in seconds, color or None). A sample is drawn from
-    its own time to the time of the next sample.
+    its own time to the time of the next sample, but for a second at most: a
+    stretch that was never looked at (a jump in a video) stays empty.
     """
+
+    LONGEST_SAMPLE = 1.0  # seconds
 
     def __init__(self, parent, row_names: list[str]):
         self.row_height, self.gap, self.label_width = px(16), px(8), px(84)
@@ -227,7 +230,9 @@ class Timeline(tk.Canvas):
         """Join neighboring samples of the same color into (begin, finish, color) runs."""
         runs: list[tuple[float, float, str | None]] = []
         for position, (moment, color) in enumerate(samples):
-            finish = samples[position + 1][0] if position + 1 < len(samples) else min(end, moment + 0.5)
+            finish = min(end, moment + Timeline.LONGEST_SAMPLE)
+            if position + 1 < len(samples):
+                finish = min(finish, samples[position + 1][0])
             if runs and runs[-1][2] == color and runs[-1][1] == moment:
                 runs[-1] = (runs[-1][0], finish, color)
             else:
@@ -290,7 +295,7 @@ class StageTrack(tk.Canvas):
         for index in range(count - 1):  # the line between two dots
             done = index < self._current
             self.create_line(centres[index] + radius + px(3), y, centres[index + 1] - radius - px(3), y,
-                             fill=theme.ACCENT if done else theme.AXIS, width=px(2))
+                             fill=theme.ACCENT if done else theme.QUIET, width=px(2))
         for index, (name, x) in enumerate(zip(self._names, centres)):
             if index < self._current:  # done
                 self.create_oval(x - radius, y - radius, x + radius, y + radius, fill=theme.ACCENT, outline="")
@@ -298,7 +303,7 @@ class StageTrack(tk.Canvas):
                 self.create_oval(x - radius - px(2), y - radius - px(2), x + radius + px(2), y + radius + px(2),
                                  fill=theme.CARD, outline=theme.INK_2 if self._ended else theme.ACCENT, width=px(3))
             else:
-                self.create_oval(x - radius, y - radius, x + radius, y + radius, fill=theme.CARD, outline=theme.AXIS,
+                self.create_oval(x - radius, y - radius, x + radius, y + radius, fill=theme.CARD, outline=theme.QUIET,
                                  width=px(2))
             current = index == self._current
             self.create_text(x, y + radius + px(13), text=name, anchor="center",
@@ -327,7 +332,7 @@ class ActionGlyph(tk.Canvas):
         size, action = self._size, self._action
         fill = theme.ACCENT if action else theme.TRACK
         self.create_oval(1, 1, size - 1, size - 1, fill=fill, outline="")
-        middle, unit, white = size / 2, size / 10, "#ffffff"
+        middle, unit, white = size / 2, size / 10, theme.ON_FILL
         if action == "wait":
             for x in (middle - 1.8 * unit, middle + 0.6 * unit):
                 self.create_rectangle(x, middle - 2 * unit, x + 1.2 * unit, middle + 2 * unit, fill=white, outline="")
@@ -347,6 +352,7 @@ def reading_text(parent) -> tk.Text:
     frame = ttk.Frame(parent, style="Card.TFrame")
     frame.pack(fill="both", expand=True)
     text = tk.Text(frame, wrap="word", relief="flat", background=theme.CARD, foreground=theme.INK,
+                   selectbackground=theme.ACCENT_FILL, selectforeground=theme.ON_FILL, inactiveselectbackground=theme.SELECT,
                    font=theme.FONTS["body"], height=10, padx=px(4), pady=px(4), spacing1=px(2), spacing3=px(4),
                    highlightthickness=0, state="disabled")
     scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)

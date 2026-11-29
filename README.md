@@ -2,7 +2,7 @@
 
 # Purrari Face-Based Emotion Detection
 
-A desktop application that shows and measures what a **YOLO26m face-emotion detector** does: live on a webcam, on your own images and videos, and on a labeled test set. On top of the detector it runs a small **interaction coach** that turns the emotion it sees into one recommended action, planned with uniform-cost search and compared with an if-then baseline. Built with Python, Tkinter and [Ultralytics YOLO26](https://docs.ultralytics.com/models/yolo26/).
+A desktop application that shows and measures what a **YOLO26m face-emotion detector** does: live on a webcam, on your own images and videos, on photos you choose and on a labeled test set. On top of the detector it runs a small **interaction coach** that turns the emotion it sees into one recommended action, planned with uniform-cost search and compared with an if-then baseline. Built with Python, Tkinter and [Ultralytics YOLO26](https://docs.ultralytics.com/models/yolo26/).
 
 The model finds each face and names one of seven emotions: **Happy, Neutral, Sad, Surprise, Anger, Disgust, Fear**. Purrari is the results-and-evaluation tool of a course project: its job is to make the behavior of the model and of the coach visible, and to produce the tables and figures a results section needs.
 
@@ -13,19 +13,33 @@ By [denizkarya1999](https://github.com/denizkarya1999) · [personal website](htt
 | Tab | What you see |
 |---|---|
 | **Coach** | The webcam prototype of the interaction coach: the recommended action on screen, the plan and its cost, the interaction state, and **Continue** and **Stop** buttons for what the person says. Both agents, uniform-cost search and the if-then rules, decide at every step, each in its own exchange. A switch chooses whose advice is shown large. |
-| **Action comparison** | Reads a session log saved in the Coach tab and puts the two agents side by side: how each agent's own exchange went, how often they decided on the same action, where they differ, how each one reached its action at every step, and the action-comparison report. |
-| **Live camera** | Real-time detection on a webcam. The current emotion, the confidence for each of the seven emotions, a 30-second timeline, and session numbers: frames per second, camera-to-screen delay, model time. |
-| **Files** | Detection on images, folders of images and videos you choose. A table of the faces in each image, a summary over all files, a per-frame timeline for videos, CSV export and annotated images. |
-| **Evaluation** | Accuracy on a labeled test set: overall and per emotion with 95% confidence intervals, a confusion matrix, baselines, time per image, a browsable list of every error, and a written description of the experimental setting. |
-| **Training results** | The model's training setup and its loss and validation curves, read from the weights file itself. |
+| **Action comparison** | Reads a log saved in the Coach tab or from a video and puts the two agents side by side: how each agent's own exchange went, how often they decided on the same action, where they differ, how each one reached its action at every step, and the action-comparison report. |
+| **Live YOLOv26m Inference** | Real-time detection on a webcam. The current emotion, the confidence for each of the seven emotions, a 30-second timeline, and session numbers: frames per second, camera-to-screen delay, model time. |
+| **Local File Inference with Actions** | Detection on images, folders of images and videos you choose. For a video, both agents decide on an action at every step, and the steps are saved as a text file like the Coach's. Also a table of the faces in each image, a summary over all files, a per-frame timeline for videos, CSV export and annotated images. |
+| **Local Inference with YOLOv26m** | Runs the model on several photos at once, or on a labeled test set. Every photo is shown with the boxes the model drew, and next to it the results for that photo: each face with its emotion, confidence and box size, the confidence for each of the seven emotions, and the time. For photos with labels also the accuracy, overall and per emotion with 95% confidence intervals, a confusion matrix, baselines, time per image, and a written description of the experimental setting. |
 
-The window opens on the **Coach** tab.
+The window opens on the **Coach** tab. The tab titles write the model's name as YOLOv26m; it is the medium model of Ultralytics YOLO26.
+
+The window is dark. Charts that are saved with a report are light, because a report is read on a white page.
+
+## Screenshots
+
+**The faces in these screenshots are drawings** (Noto Color Emoji), used so that no person is shown. They were picked among drawings that the model happens to read as intended. The model was trained on photos of faces, so the labels and percentages in the screenshots say nothing about how accurate it is.
+
+| | |
+|---|---|
+| ![Coach tab](Screenshots/coach.png) **Coach** | ![Action comparison tab](Screenshots/action_comparison.png) **Action comparison** |
+| ![Live YOLOv26m Inference tab](Screenshots/live_yolov26m_inference.png) **Live YOLOv26m Inference** | ![Local File Inference with Actions tab with a video](Screenshots/local_file_inference_with_actions.png) **Local File Inference with Actions**, a video |
+| ![Local Inference with YOLOv26m tab with chosen photos](Screenshots/local_inference_with_yolov26m.png) **Local Inference with YOLOv26m**, chosen photos | ![Local File Inference with Actions tab with images](Screenshots/local_file_inference_images.png) **Local File Inference with Actions**, images |
+| ![Summary page of the Action comparison tab](Screenshots/action_comparison_summary.png) **Action comparison**, the summary | ![Planner settings dialog](Screenshots/planner_settings.png) **Planner settings** |
+
+The camera in the Coach and Live screenshots is a clip of these drawings (`--camera` takes a video file), and the session shown is short, so the numbers of the action comparison are an example of the layout and not a result.
 
 Three ideas from the project proposal are built into the live tabs:
 
 - **Averaging over time.** One frame can flip between emotions. Purrari averages the scores of the main face over a window you choose (0 to 3 seconds) and shows both labels, the per-frame one and the averaged one, with a count of how often each one changed. The coach decides on the averaged emotion.
 - **Low confidence means "unsure".** The coach treats an emotion below a confidence you choose as unclear, and waits.
-- **End-to-end delay.** "Camera to screen" (Live camera) and "camera to advice" (Coach) are measured from the moment a frame is grabbed to the moment its result is drawn, so they include everything, not only the model.
+- **End-to-end delay.** "Camera to screen" (Live YOLOv26m Inference) and "camera to advice" (Coach) are measured from the moment a frame is grabbed to the moment its result is drawn, so they include everything, not only the model.
 
 ## Install
 
@@ -77,12 +91,30 @@ or
 
 The window follows the desktop's display scale (it reads `Xft.dpi` on X11 and XWayland). If it comes out too small or too large, set the scale yourself, for example `PURRARI_SCALE=2 ./Run_Purrari.sh`.
 
+## Run the model on photos
+
+Open the **Local Inference with YOLOv26m** tab and press **Choose photos…**. Pick as many photos as you like in the dialog. The model runs on them at once and the **Photos** page shows the first one. The page has three parts:
+
+- **The list** of all photos, each with its label (if it has one) and what the model said. **Show** narrows the list to the errors.
+- **The picture** of the selected photo with the boxes the model drew, each with its emotion and confidence. A labeled face is outlined in white.
+- **Results for this photo**: the file name, its size in pixels and the time the model took; one row per face with the emotion, the confidence, the size of the box and the true emotion (rows with an error are highlighted); and the confidence for each of the seven emotions for the largest face.
+
+The other pages hold the numbers over all photos: **Accuracy** (the headline numbers and the per-emotion table), **Charts** (the confusion matrix and the accuracy per emotion), **Both test sets** and **Experimental setting**. A line above the list gives the run in short: how many photos, how many labeled faces were right, and the time per photo.
+
+Photos can come with labels or without:
+
+- **Without labels.** The model's answers are listed. There is no accuracy, because nothing says what the right answer is.
+- **In a folder named after an emotion** (`happy/`, `sad/`, `angry/` …). The folder name is the label of every photo in it.
+- **With a YOLO label file** (a `.txt` file per photo, and a `data.yaml` with the class names up to three folders above). The boxes and emotions in the file are the labels.
+
+Photos with labels are measured against them, as in a test set. Photos without a label are run and listed, but count in no number. **Open folder…** takes all photos of a folder.
+
 ## Evaluate on a test set
 
 1. Get the dataset into one of two layouts:
    - **YOLO format**: images with one `.txt` label file each, and a `data.yaml` that lists the class names. The model in this project was trained on [Emotion recognition, version 3](https://universe.roboflow.com/alaa-haitham/emotion-recognition-rjl9w-ykhyk/dataset/3) from Roboflow Universe.
    - **One folder per emotion**: `happy/`, `sad/`, `angry/` … directly in the dataset folder or inside `test/`, `valid/`, `train/`. Every image is then one face, and its emotion is the name of its folder. Many public emotion datasets come this way.
-2. Open the **Evaluation** tab, choose the `data.yaml` or the folder, pick the split (`test`), say what the set is (see below) and press **Run evaluation**.
+2. Open the **Local Inference with YOLOv26m** tab, choose the `data.yaml` (**Open data.yaml…**) or the folder (**Open folder…**), pick the split (`test`), say what the set is (see below) and press **Run evaluation**. After a run on more than 50 photos the tab opens the **Accuracy** page, and the **Photos** page lists the errors first.
 3. **Save report…** writes everything to one folder (see [Saved files](#saved-files)).
 
 Class names are matched by name, not by number, so a dataset that lists the emotions in another order, or spells them `angry` or `surprised`, still lines up with the model. Images of a class the model does not have (for example `contempt`) are left out, and the report says so.
@@ -110,6 +142,8 @@ The **Both test sets** page then shows the two side by side: accuracy per emotio
 - **Time per image.** Wall-clock time of one model call (preprocessing, inference, postprocessing) after one warm-up call: median, mean and 95th percentile. Reading the image from disk is not included.
 
 The defaults (confidence 0.25, IoU 0.45) are the ones Ultralytics uses for the confusion matrix in `model.val()`, so the matrix can be compared with the one from the training notebook. Both can be changed before a run, for example to IoU 0.5.
+
+In a YOLO dataset an image without a label file counts as an image without a face, as YOLO reads it. Only when every label file is missing, or the photos were chosen one by one, do images without a file count as photos without a label.
 
 ## The coach
 
@@ -196,9 +230,21 @@ Because the rules have no memory, an exchange they decide never ends on its own 
 
 > **These defaults are placeholders.** The emotion groups (Happy and Neutral at ease; Sad, Anger, Disgust and Fear uneasy; Surprise unsure) and the costs were chosen so that the agent behaves sensibly. They are not taken from a psychology source. Set them from the rubric you choose, and report the values you used.
 
+## Actions on a video
+
+The **Local File Inference with Actions** tab does for a video what the Coach does for the camera. **Open video…** plays the video and analyses every frame. Under the picture, **Actions of both agents** shows what uniform-cost search and the if-then rules decide, each in its own exchange, and lists every step.
+
+- **The input.** Both agents get the emotion of the main face, averaged over 1 second of the video.
+- **Steps.** A step is taken every 3 seconds of the video (**Step every**, 1 to 10 seconds). The clock is the video's own, so the same video with the same settings gives the same steps on a slow and on a fast computer.
+- **Nobody presses a button.** A video cannot answer, so the person says nothing at any step.
+- **New exchanges.** When the exchange of either agent is over, a new exchange begins for both with the next step. Otherwise the if-then rules, which never end an exchange with an uneasy person who does not answer, would go on alone. A jump in the video (dragging the position) also begins a new exchange.
+- **Save action log…** asks where to put the log and writes it as a text file (`.txt`) in the same form as the Coach's session log. A step has no `On screen` and no `Camera to advice` line, because the person in the video saw no advice. The **Action comparison** tab reads this file.
+
+Playing a video again after its end starts a new log. The planner settings of the Coach apply here too.
+
 ## Action comparison
 
-The **Action comparison** tab puts the two agents side by side over the steps of a Coach session. **Open log…** takes a session log saved with **Save session log…**. Log the actions of both agents in the Coach tab: a step at which only one agent decided is listed but not compared.
+The **Action comparison** tab puts the two agents side by side over the steps of a Coach session or of a video. **Open log…** takes a log saved with **Save session log…** (Coach) or **Save action log…** (video). Log the actions of both agents in the Coach tab: a step at which only one agent decided is listed but not compared.
 
 - **Steps.** Every logged step with, for each agent, the stage of its own exchange and its action. Rows where the agents differ are yellow. Select a step to read how each agent reached its action, as it stands in the log.
 - **Summary.** A table of the steps by the action of each agent (rows: uniform-cost search, columns: if-then rules), and the written report.
@@ -206,11 +252,11 @@ The **Action comparison** tab puts the two agents side by side over the steps of
 
 ### How the comparison is made
 
-- **Same input, separate exchanges.** Both agents get the same camera input and the same presses. Each decides in the state of its own exchange, and its own action is taken there.
+- **Same input, separate exchanges.** Both agents get the same camera or video input and the same presses. Each decides in the state of its own exchange, and its own action is taken there.
 - **Each agent's own exchange.** For every exchange and agent: the actions it took in order, how many of each, the stage it reached, and whether its exchange ended, finished or was still going at the last logged step.
 - **Same action.** The share of compared steps at which both agents decided on the same action, with a Wilson 95% interval. A step is compared when both agents decided on an action at it. After the agents differ they may stand in different states, so this is a comparison at the same moment, not in the same state. The interval treats the steps as independent, which the steps of one exchange are not, so it is a rough guide.
 - **What each agent chose.** How often each agent chose each action, the same-action share by how the person looks, and which rule decided for the if-then rules.
-- **One person, one advice on screen.** The person in front of the camera saw the advice of one agent only (the line `On screen` in the log). The exchange of the other agent assumes the person would have looked and pressed the same.
+- **One person, one advice on screen.** The person in front of the camera saw the advice of one agent only (the line `On screen` in the log). The exchange of the other agent assumes the person would have looked and pressed the same. The person in a video saw no advice at all, so there both exchanges assume that the person would have looked the same.
 
 The tab warns when at no step both agents decided, when steps with one agent only are left out, and when fewer than 30 steps were compared.
 
@@ -233,11 +279,11 @@ Everything is saved only when you ask for it, by default under `outputs/`.
 
 | From | File | Content |
 |---|---|---|
-| Evaluation | `summary.json` | Settings, accuracies with intervals, error counts, baselines, timing |
+| Local Inference with YOLOv26m | `summary.json` | Settings, accuracies with intervals, error counts, baselines, timing |
 | | `per_emotion.csv` | Faces, correct, accuracy, interval, precision and F1 per emotion |
 | | `confusion_matrix.csv` | Counts, rows = predicted, columns = true |
-| | `predictions.csv` | One row per labeled face and per extra detection |
-| | `confusion_matrix.png`, `accuracy_per_emotion.png` | The two charts at print resolution |
+| | `predictions.csv` | One row per labeled face and per extra detection, and one per detection in a photo without a label |
+| | `confusion_matrix.png`, `accuracy_per_emotion.png` | The two charts at print resolution (only when there are labeled faces) |
 | | `experimental_setting.txt` | The description shown in the window |
 | | `test_set_comparison.csv`, `test_set_comparison.png` | The two test sets side by side (only when both are known) |
 | Action comparison | `action_comparison_report.md` | The report: each agent's own exchange, how often the agents decided on the same action, where they differ and how each one decided there, every step, the method |
@@ -245,9 +291,9 @@ Everything is saved only when you ask for it, by default under `outputs/`.
 | | `actions_of_both_agents.png` | The table of steps by the action of each agent, at print resolution |
 | | `session_log.txt` | A copy of the log that was compared |
 | Coach | Session log, a `.txt` file in a place you choose | The settings and how each agent decides, then for every logged step: what the camera showed, and for each agent you chose to log the state of its own exchange, its action and how it was reached; whose advice was on screen; the delay |
-| Files | CSV of all faces, annotated images | |
-| Live camera | Snapshot, session log (one row per frame) | |
-| Training results | Training curves as PNG | |
+| Local File Inference with Actions | Action log of a video, a `.txt` file in a place you choose | The same form as the Coach's session log: the video and the settings, then for every step what the video showed and, for each agent, the state of its own exchange, its action and how it was reached |
+| | CSV of all faces, annotated images | |
+| Live YOLOv26m Inference | Snapshot, session log (one row per frame) | |
 
 ## Project layout
 
@@ -256,17 +302,17 @@ main.py                  Start the application
 purrari/
 ├── app.py               Main window, model loading, tabs
 ├── detector.py          Ultralytics wrapper: detections, per-emotion scores
-├── evaluation.py        Test-set loading, matching, metrics, report files
+├── evaluation.py        Photos and test sets: loading, matching, metrics, report files
 ├── planner.py           Interaction state, uniform-cost search, if-then rules
-├── coach_log.py         The Coach's session log: writing a step down and reading the file back
+├── session.py           Both agents on the same input, each in its own exchange (camera or video)
+├── coach_log.py         The session log: writing a step down and reading the file back
 ├── comparison.py        Action comparison from a session log, and its report
 ├── smoothing.py         Averaging over time, label-change counter
-├── training_log.py      Training history from the weights file or results.csv
-├── charts.py            Confusion matrix, accuracy chart, agent table, training curves
+├── charts.py            Confusion matrix, accuracy chart, test-set comparison, agent table
 ├── drawing.py           Boxes and labels on a frame
 ├── video.py             Camera and video thread
-├── theme.py             Colors, fonts, display scale
-└── ui/                  One file per tab, plus shared widgets
+├── theme.py             The dark colors, the light ones for saved charts, fonts, display scale
+└── ui/                  One file per tab, plus shared widgets and the steps table
 tests/                   Unit tests
 tools/make_icon.py       Draws the application icon
 ```
@@ -277,13 +323,15 @@ tools/make_icon.py       Draws the application icon
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, the comparison of two test sets, averaging over time and the training-history reader. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, the exchange each agent runs on its own decisions, the two exchanges drifting apart after the agents differ, how each agent reports its decision, the session log with one or both agents logged, reading a log back exactly as it was written, and the action comparison with its report files.
+The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, photos chosen one by one with and without labels, the results of one photo face by face, the comparison of two test sets and averaging over time. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, the exchange each agent runs on its own decisions, the two exchanges drifting apart after the agents differ, how each agent reports its decision, the session log with one or both agents logged, reading a log back exactly as it was written, a session without the window (steps, new exchanges, the rule that a video begins a new exchange for both agents when either one is over, a step of a video without an `On screen` line), and the action comparison with its report files.
 
 ## Limits
 
 - **Close-up faces.** The emotion model was trained on portraits in which the face fills most of the picture. In a quick check it found a frontal face that filled about 40% or more of the picture's height and missed it at 30% or less. Sit close to the camera or raise **Zoom** (it keeps the middle of the frame), and expect "no face" on wide photos.
 - **The coach is a prototype.** One person, short exchanges, on a PC webcam. Its emotion groups and costs are placeholders until a rubric sets them, and a facial expression is not a reliable measure of what a person feels. Do not use it to make decisions about people.
 - **Steps, not actions.** Nothing checks that the recommended action was really carried out. In the Coach tab each agent's action simply counts as taken in its own exchange at each step. The person sees the advice of one agent only, so the other agent's exchange assumes the person would have reacted the same.
+- **A video cannot answer.** The actions on a video show what each agent would decide from the faces alone. No question is ever answered there, so the exchanges go differently from one with a person in front of the camera.
+- **File dialogs.** The dialogs for opening and saving files are Tk's own and keep a white file list in the dark window.
 - The emotion colors are told apart by their labels as well as by color; some pairs are close for color-blind viewers, so every colored mark has its name next to it.
 - "Confidence per emotion" shows, for the main face, the highest confidence the model gave to each emotion among its overlapping boxes. These are detector confidences, not probabilities that add up to 100%.
 - A model with more than 12 classes gets tables but no confusion-matrix chart.
@@ -297,3 +345,4 @@ The application code in this repository was written with Claude Code (Anthropic)
 
 - [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (AGPL-3.0), used for the model and for inference.
 - [Emotion recognition dataset](https://universe.roboflow.com/alaa-haitham/emotion-recognition-rjl9w-ykhyk) on Roboflow Universe, used to train and test the model.
+- [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) (Google, SIL Open Font License 1.1), the drawn faces in the screenshots.

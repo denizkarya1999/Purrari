@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import config, theme
 from .planner import PlannerSettings
 from .theme import px
-from .detector import EmotionDetector, ModelInfo, find_default_weights
+from .detector import EmotionDetector, device_label, find_default_weights
 
 
 class PurrariApp(tk.Tk):
@@ -28,7 +28,6 @@ class PurrariApp(tk.Tk):
         self.minsize(min(px(1100), width), min(px(950), height))
 
         self.detector: EmotionDetector | None = None
-        self.model_info: ModelInfo | None = None
         self.device_name = ""
         self.versions = ""
         self.camera_source = camera
@@ -38,6 +37,7 @@ class PurrariApp(tk.Tk):
         self._ui_tasks: queue.Queue = queue.Queue()  # work that background threads hand to the main thread
         self._loading = False
         self.planner_settings, self._planner_settings_problem = self._load_planner_settings()
+        self.log_folder: Path | None = None  # where the last session log was saved
 
         self._set_icon()
         self._build()
@@ -64,7 +64,6 @@ class PurrariApp(tk.Tk):
         from .ui.evaluation_tab import EvaluationTab
         from .ui.files_tab import FilesTab
         from .ui.live_tab import LiveTab
-        from .ui.training_tab import TrainingTab
 
         header = ttk.Frame(self, style="Header.TFrame", padding=(px(16), px(10)))
         header.pack(fill="x")
@@ -101,16 +100,14 @@ class PurrariApp(tk.Tk):
         self.live = LiveTab(self.tabs, self)
         self.files = FilesTab(self.tabs, self)
         self.evaluation = EvaluationTab(self.tabs, self)
-        self.training = TrainingTab(self.tabs, self)
         # The coach and its comparison come first: they are what the project is about.
         self.tabs.add(self.coach, text="Coach")
         self.tabs.add(self.compare, text="Action comparison")
-        self.tabs.add(self.live, text="Live camera")
-        self.tabs.add(self.files, text="Files")
-        self.tabs.add(self.evaluation, text="Evaluation")
-        self.tabs.add(self.training, text="Training results")
+        self.tabs.add(self.live, text="Live YOLOv26m Inference")
+        self.tabs.add(self.files, text="Local File Inference with Actions")
+        self.tabs.add(self.evaluation, text="Local Inference with YOLOv26m")
         self.tabs.select(self.coach)  # the window opens on the Coach
-        self.pages = [self.coach, self.compare, self.live, self.files, self.evaluation, self.training]
+        self.pages = [self.coach, self.compare, self.live, self.files, self.evaluation]
         if self._planner_settings_problem:  # a setting that is silently ignored would change results unnoticed
             self.after(600, lambda: messagebox.showwarning(config.APP_NAME, self._planner_settings_problem))
 
@@ -159,6 +156,7 @@ class PurrariApp(tk.Tk):
     def set_planner_settings(self, settings: PlannerSettings) -> None:
         self.planner_settings = settings
         self.coach.planner_settings_changed()
+        self.files.planner_settings_changed()
         self.set_status("Planner settings applied.")
 
     # ------------------------------------------------------------------ model
@@ -188,38 +186,38 @@ class PurrariApp(tk.Tk):
         self.set_status(f"Loading {Path(path).name}…")
         self.model_label.configure(text="Loading…")
         self.model_note.configure(text=Path(path).name)
-        device = "cpu" if self.device_choice.get() == "CPU only" else "auto"
+        wanted = "cpu" if self.device_choice.get() == "CPU only" else "auto"
 
         def work():
             try:
                 import torch
                 import ultralytics
 
-                detector = EmotionDetector(path, device)
+                detector = EmotionDetector(path, wanted)
                 detector.warm_up()
-                info = detector.info()
+                device = device_label(detector.device)
                 versions = f"Ultralytics {ultralytics.__version__}, PyTorch {torch.__version__.split('+')[0]}."
-                self.on_ui(lambda: self._model_loaded(detector, info, versions))
+                self.on_ui(lambda: self._model_loaded(detector, device, versions))
             except Exception as error:  # a wrong or damaged file must not close the window
                 self.on_ui(lambda e=error: self._model_failed(path, e))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _model_loaded(self, detector: EmotionDetector, info: ModelInfo, versions: str) -> None:
+    def _model_loaded(self, detector: EmotionDetector, device: str, versions: str) -> None:
         self._loading = False
-        self.detector, self.model_info = detector, info
-        self.device_name, self.versions = info.device, versions
+        self.detector = detector
+        self.device_name, self.versions = device, versions
         names = [theme.display_name(detector.names[i]) for i in sorted(detector.names)]
         kind = "emotions" if theme.is_emotion_model(detector.names) else "classes"
         self.model_label.configure(text=detector.path.name)
-        self.model_note.configure(text=f"{len(names)} {kind}  ·  {info.device}")
+        self.model_note.configure(text=f"{len(names)} {kind}  ·  {device}")
         if theme.is_emotion_model(detector.names):
             self.show_banner("")
         else:
             listed = ", ".join(names[:6]) + ("…" if len(names) > 6 else "")
             self.show_banner(f"This model does not detect emotions (its classes: {listed}). "
                              "Load the YOLO26m emotion weights to see emotion results.")
-        self.set_status(f"Model ready: {detector.path.name} on {info.device}. {versions}")
+        self.set_status(f"Model ready: {detector.path.name} on {device}. {versions}")
         for page in self.pages:
             page.refresh_model()
 

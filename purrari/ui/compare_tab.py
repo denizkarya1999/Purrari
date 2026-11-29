@@ -1,9 +1,10 @@
-"""Action comparison tab: the two agents side by side, from a Coach session log.
+"""Action comparison tab: the two agents side by side, from a saved session log.
 
-Open a log saved in the Coach tab. In it each agent runs its own exchange on the
-same camera input. The tab shows each agent's decisions next to the other's: how
-often they decided on the same action, where they differ, and how each one reached
-its action at every step. It also writes the action-comparison report.
+Open a log saved in the Coach tab or, for a video, in the file tab. In it each
+agent runs its own exchange on the same input. The tab shows each agent's decisions
+next to the other's: how often they decided on the same action, where they differ,
+and how each one reached its action at every step. It also writes the
+action-comparison report.
 """
 
 from __future__ import annotations
@@ -15,14 +16,14 @@ from tkinter import filedialog, messagebox, ttk
 
 from matplotlib.figure import Figure
 
-from .. import charts, coach_log, comparison, config
+from .. import charts, coach_log, comparison, config, theme
 from ..comparison import Comparison
 from ..theme import px
-from ..planner import AGENTS
-from .coach_tab import DIFFER_BACKGROUND, agent_cells, agents_cell
+from .steps import StepsTable
 from .widgets import Card, FlowRow, StatTile, figure_canvas, reading_text, set_text
 
-HINT = "Open a session log saved in the Coach tab with “Save session log…”."
+HINT = ("Open a log saved with “Save session log…” in the Coach tab, or with “Save action log…” for a video in the "
+        "Local File Inference with Actions tab.")
 
 
 def _percent(value: float) -> str:
@@ -36,7 +37,6 @@ class CompareTab(ttk.Frame):
         self.result: Comparison | None = None
         self.notes_of_log: list[str] = []
         self.source: Path | None = None
-        self.rows: dict[str, dict] = {}  # table item -> logged step
         self.path = tk.StringVar()
         self._build()
         self._show_result()
@@ -84,35 +84,16 @@ class CompareTab(ttk.Frame):
         steps_page.columnconfigure(0, weight=13, uniform="steps")
         steps_page.columnconfigure(1, weight=7, uniform="steps")
         steps_page.rowconfigure(0, weight=1)
-        table = ttk.Frame(steps_page, style="Card.TFrame")
-        table.grid(row=0, column=0, sticky="nsew")
-        # Each agent has its own stage and action: after they differ, their exchanges are not at the same point.
-        columns = [("step", "Step", 48), ("exchange", "Exchange", 84), ("emotion", "Emotion", 110),
-                   ("looks", "Looks", 64), ("person", "Person", 76), ("search_stage", "Search stage", 106),
-                   ("search", "Search action", 116), ("rules_stage", "Rules stage", 106),
-                   ("rules", "Rules action", 116), ("agents", "Agents", 68)]
-        self.table = ttk.Treeview(table, columns=[key for key, _, _ in columns], show="headings",
-                                  selectmode="browse", height=6)
-        for key, title, width in columns:
-            self.table.heading(key, text=title, anchor="w")
-            # Wide enough for the longest value, so a narrow window scrolls sideways and cuts nothing.
-            self.table.column(key, width=px(width), minwidth=px(width), anchor="w", stretch=True)
-        self.table.tag_configure("differ", background=DIFFER_BACKGROUND)
-        scroll = ttk.Scrollbar(table, orient="vertical", command=self.table.yview)
-        sideways = ttk.Scrollbar(table, orient="horizontal", command=self.table.xview)
-        self.table.configure(yscrollcommand=scroll.set, xscrollcommand=sideways.set)
-        table.columnconfigure(0, weight=1)
-        table.rowconfigure(0, weight=1)
+        self.table = StepsTable(steps_page, ("step", "exchange", "emotion", "looks", "person", "search_stage",
+                                             "search", "rules_stage", "rules", "agents"),
+                                height=6, on_select=self._show_step)
         self.table.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
-        sideways.grid(row=1, column=0, sticky="ew")
-        self.table.bind("<<TreeviewSelect>>", lambda _e: self._show_step())
 
         detail = ttk.Frame(steps_page, style="Card.TFrame")
         detail.grid(row=0, column=1, sticky="nsew", padx=(px(14), 0))
         ttk.Label(detail, text="How each agent decided", style="CardHeading.TLabel").pack(anchor="w")
-        ttk.Label(detail, text="Select a step. In yellow rows the two agents differ.", style="CardMuted.TLabel").pack(
-            anchor="w", pady=(px(2), px(8)))
+        ttk.Label(detail, text="Select a step. The agents differ in the highlighted rows.",
+                  style="CardMuted.TLabel", wraplength=px(330), justify="left").pack(anchor="w", pady=(px(2), px(8)))
         self.detail = reading_text(detail)
 
         # --- the chart and the written summary ---
@@ -129,9 +110,9 @@ class CompareTab(ttk.Frame):
 
     # ---------------------------------------------------------------- the log
     def browse(self) -> None:
-        folders = [self.source.parent if self.source else None, self.app.coach.log_folder, config.OUTPUTS_DIR]
+        folders = [self.source.parent if self.source else None, self.app.log_folder, config.OUTPUTS_DIR]
         start = next((folder for folder in folders if folder and folder.is_dir()), config.ROOT)
-        path = filedialog.askopenfilename(parent=self, title="Choose a coach session log", initialdir=str(start),
+        path = filedialog.askopenfilename(parent=self, title="Choose a session log", initialdir=str(start),
                                           filetypes=[("Text file", "*.txt"), ("All files", "*")])
         if path:
             self.open(path)
@@ -156,8 +137,7 @@ class CompareTab(ttk.Frame):
     # ---------------------------------------------------------------- showing
     def _show_result(self) -> None:
         result = self.result
-        self.table.delete(*self.table.get_children())
-        self.rows = {}
+        self.table.clear()
         self.save_button.configure(state="normal" if result else "disabled")
         if result is None:
             for tile in self.tiles.values():
@@ -174,7 +154,7 @@ class CompareTab(ttk.Frame):
                                f"{result.same.matches} of {result.same.total} steps"
                                + (f"  ·  95% interval {low:.0%} to {high:.0%}" if result.same.total else ""))
         self.tiles["compared"].set(str(len(result.both)), "both agents decided")
-        self.tiles["differ"].set(str(len(result.differing)), "yellow rows")
+        self.tiles["differ"].set(str(len(result.differing)), "highlighted rows")
         self.tiles["logged"].set(str(len(result.rows)),
                                  f"in {result.exchanges} exchange{'' if result.exchanges == 1 else 's'}")
         if result.reference:
@@ -184,28 +164,17 @@ class CompareTab(ttk.Frame):
         else:
             self.tiles["reference"].set("–", "no reference actions in the log")
         self.notes.configure(text="  ".join(result.warnings()) or
-                             "Each agent ran its own exchange on the same camera input. Select a step to see how "
-                             "each one decided.")
+                             "Each agent ran its own exchange on the same input. Select a step to see how each one "
+                             "decided.")
 
-        for index, row in enumerate(result.rows):
-            item = str(index)
-            self.rows[item] = row
-            same = coach_log.same_action(row)
-            emotion = f"{row['emotion']} {row['confidence']:.0%}" if row["emotion"] else "No face"
-            cells = [cell for agent in AGENTS for cell in agent_cells(row["agents"][agent])]
-            self.table.insert("", "end", iid=item, tags=("differ",) if same is False else (), values=(
-                row["step"], row["exchange"], emotion, row["looks"].capitalize(), row["person"].capitalize() or "–",
-                *cells, agents_cell(same)))
+        items = [self.table.add(row) for row in result.rows]
         set_text(self.report, comparison.report_text(result, self.notes_of_log, self.source.name))
         charts.draw_cross_table(self.figure, result)
         self.canvas.draw_idle()
-        first = next((item for item, row in self.rows.items() if coach_log.same_action(row) is False), "0")
-        self.table.selection_set(first)  # start on the first step where the agents differ
-        self.table.see(first)
+        differing = [item for item, row in zip(items, result.rows) if coach_log.same_action(row) is False]
+        self.table.select((differing or items)[0])  # start on the first step where the agents differ
 
-    def _show_step(self) -> None:
-        selected = self.table.selection()
-        row = self.rows.get(selected[0]) if selected else None
+    def _show_step(self, row: dict | None) -> None:
         set_text(self.detail, "\n".join(coach_log.step_lines(row)) if row else "")
 
     # ----------------------------------------------------------------- saving
@@ -221,9 +190,10 @@ class CompareTab(ttk.Frame):
 
     def write_report(self, folder: Path) -> Path:
         comparison.save_report(self.result, self.notes_of_log, self.source.name, folder)
-        figure = Figure(figsize=(6.4, 5.4), dpi=200, layout="constrained")
-        charts.draw_cross_table(figure, self.result)
-        figure.savefig(folder / "actions_of_both_agents.png")
+        with theme.print_colors():  # the chart of a report is light: it will be read on paper
+            figure = Figure(figsize=(6.4, 5.4), dpi=200, layout="constrained")
+            charts.draw_cross_table(figure, self.result)
+            figure.savefig(folder / "actions_of_both_agents.png")
         return folder
 
     def refresh_model(self) -> None:

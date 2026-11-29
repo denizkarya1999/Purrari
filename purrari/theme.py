@@ -5,38 +5,63 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from contextlib import contextmanager
 
 # --- Surfaces and text -------------------------------------------------------
-PAGE = "#f4f3ef"  # window background
-CARD = "#ffffff"  # panels and chart background
-INK = "#0b0b0b"  # main text
-INK_2 = "#52514e"  # secondary text
+# The application is dark. The steps below are chosen for a dark surface, they are
+# not the light ones turned around: text and marks were checked against CARD.
+PAGE = "#0d0d0d"  # window background
+CARD = "#1a1a19"  # panels and chart background
+RAISED = "#262624"  # buttons, entry fields and table headings: one step above a panel
+HOVER = "#30302d"  # a control under the pointer
+INK = "#f0efec"  # main text
+INK_2 = "#c3c2b7"  # secondary text
 MUTED = "#898781"  # axis labels, hints
-GRID = "#e1e0d9"  # hairlines
-AXIS = "#c3c2b7"
-BORDER = "#dddcd5"
-TRACK = "#ecebe6"  # empty part of a bar or slider
-VIDEO_BACKGROUND = "#161615"
-ACCENT = "#2a78d6"  # buttons, single-series charts
-ACCENT_DARK = "#1c5cab"
-ACCENT_LIGHT = "#86b6ef"
-SECOND = "#eb6834"  # second series (validation curves)
+FAINT = "#6f6e68"  # text of a control that is switched off
+GRID = "#2c2c2a"  # hairlines
+AXIS = "#383835"
+BORDER = "#313130"
+EDGE = "#4a4945"  # outline of a button or an entry field
+TRACK = "#2c2c2a"  # empty part of a bar or slider
+QUIET = "#5f5e58"  # a mark that steps back: an option not chosen, a stage still to come, a count of zero
+VIDEO_BACKGROUND = "#000000"
+ACCENT = "#3987e5"  # single-series charts, progress, the chosen option
+ACCENT_FILL = "#256abf"  # a filled button: white text is easy to read on it
+ACCENT_HOVER = "#2a78d6"
+ACCENT_PRESSED = "#1c5cab"
+ACCENT_SOFT = "#1c5cab"  # the interval behind a dot in a chart
+SECOND = "#d95926"  # second series in a chart
+HIGHLIGHT = "#40330d"  # rows and notes that ask for a look
+SELECT = "#1d4a7e"  # the selected row of a table
+ON_FILL = "#ffffff"  # text and signs on a filled button
+DARK_INK = "#0b0b0b"  # text on a light fill
 
-# Light-to-dark blue ramp for the confusion matrix (one hue: darker = more faces).
-BLUE_RAMP = ["#f3f7fd", "#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"]
+# One hue for the confusion matrix. On a dark surface the ramp runs from dark to
+# light: an empty cell stays near the surface and a full one is the brightest.
+BLUE_RAMP = ["#14243a", "#0d366b", "#184f95", "#256abf", "#3987e5", "#6da7ec", "#9ec5f4", "#cde2fb"]
+
+# Charts that are saved for a report are drawn in light colors: they will be read
+# on paper. See `print_colors`.
+PRINT_COLORS = {
+    "CARD": "#ffffff", "INK": "#0b0b0b", "INK_2": "#52514e", "MUTED": "#898781", "GRID": "#e1e0d9",
+    "AXIS": "#c3c2b7", "QUIET": "#c3c2b7", "ACCENT": "#2a78d6", "ACCENT_SOFT": "#86b6ef", "SECOND": "#eb6834",
+    "BLUE_RAMP": ["#f3f7fd", "#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"],
+}
 
 # --- Emotion colors ----------------------------------------------------------
-# One fixed color per emotion, the same in every tab. The order (the model's class
-# order) was checked for colorblind safety: neighbors stay distinguishable, and a
-# text label always accompanies the color.
+# One fixed color per emotion, the same in every tab, in the model's class order.
+# Checked on the dark surface: every color stands out from it (3:1 or more) and
+# neighbors differ clearly for full color vision. For red-green colorblind readers
+# Surprise and Anger are the closest pair, so a color is never shown without the
+# name of its emotion next to it.
 EMOTION_COLORS = {
-    "happy": "#eda100",
-    "neutral": "#e87ba4",
-    "sad": "#2a78d6",
-    "surprise": "#1baf7a",
-    "anger": "#e34948",
-    "disgust": "#008300",
-    "fear": "#6250d6",
+    "happy": "#c98500",
+    "neutral": "#d55181",
+    "sad": "#3987e5",
+    "surprise": "#199e70",
+    "anger": "#e66767",
+    "disgust": "#0ca30c",
+    "fear": "#9085e9",
 }
 
 # Other spellings datasets use for the same seven emotions.
@@ -52,7 +77,7 @@ _ALIASES = {
 }
 
 # Fallback for models whose classes are not emotions.
-_OTHER_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+_OTHER_COLORS = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9", "#e66767"]
 
 
 def emotion_key(label: str) -> str:
@@ -77,11 +102,19 @@ def color_for(label: str, class_id: int = 0, n_classes: int = 0) -> str:
     return ACCENT
 
 
-def text_on(color: str) -> str:
-    """Black or white, whichever is readable on the given fill color."""
-    r, g, b = (int(color[i : i + 2], 16) for i in (1, 3, 5))
-    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    return INK if luminance > 160 else "#ffffff"
+def luminance(color) -> float:
+    """Relative luminance (0 = black, 1 = white) of a "#rrggbb" color or an (r, g, b) triple from 0 to 1."""
+    if isinstance(color, str):
+        color = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in list(color)[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def text_on(color) -> str:
+    """Dark or white text, whichever has more contrast with the given fill color."""
+    fill = luminance(color)
+    on_dark, on_white = (fill + 0.05) / (luminance(DARK_INK) + 0.05), 1.05 / (fill + 0.05)
+    return DARK_INK if on_dark >= on_white else ON_FILL
 
 
 def is_emotion_model(names: dict[int, str]) -> bool:
@@ -148,8 +181,9 @@ def setup_tk(root) -> None:
     )
 
     root.configure(background=PAGE)
-    root.option_add("*TCombobox*Listbox.font", FONTS["body"])
-    root.option_add("*TCombobox*Listbox.background", CARD)
+    for option, value in (("font", FONTS["body"]), ("background", RAISED), ("foreground", INK),
+                          ("selectBackground", ACCENT_FILL), ("selectForeground", ON_FILL)):
+        root.option_add(f"*TCombobox*Listbox.{option}", value)  # the list a combobox drops down
 
     style = ttk.Style(root)
     style.theme_use("clam")
@@ -163,7 +197,12 @@ def setup_tk(root) -> None:
         darkcolor=PAGE,
         troughcolor=TRACK,
         focuscolor=ACCENT,
+        fieldbackground=RAISED,
+        insertcolor=INK,
+        selectbackground=ACCENT_FILL,
+        selectforeground=ON_FILL,
     )
+    style.map(".", foreground=[("disabled", FAINT)])
     style.configure("TFrame", background=PAGE)
     style.configure("Card.TFrame", background=CARD)
     style.configure("Header.TFrame", background=CARD)
@@ -177,97 +216,119 @@ def setup_tk(root) -> None:
         style.configure(f"{prefix}Value.TLabel", background=background, foreground=INK, font=FONTS["value"])
         style.configure(f"{prefix}Hero.TLabel", background=background, foreground=INK, font=FONTS["hero"])
     style.configure("Title.TLabel", background=CARD, foreground=INK, font=FONTS["title"])
-    style.configure("Warning.TLabel", background="#fdf3d8", foreground=INK, padding=(px(16), px(7)))
+    style.configure("Warning.TLabel", background=HIGHLIGHT, foreground=INK, padding=(px(16), px(7)))
+    style.configure("Note.TLabel", background=HIGHLIGHT, foreground=INK, padding=(px(10), px(6)))
 
-    style.configure("TButton", padding=(px(12), px(6)), background=CARD, bordercolor=AXIS, lightcolor=CARD,
-                    darkcolor=CARD)
+    # --- buttons ---
+    switched_off = [("disabled", CARD)]  # a button that is switched off lies flat on its panel
+    style.configure("TButton", padding=(px(12), px(6)), background=RAISED, foreground=INK, bordercolor=EDGE,
+                    lightcolor=RAISED, darkcolor=RAISED)
     style.map(
         "TButton",
-        background=[("disabled", PAGE), ("pressed", GRID), ("active", "#f0efec")],
-        foreground=[("disabled", MUTED)],
+        background=[*switched_off, ("pressed", CARD), ("active", HOVER)],
+        foreground=[("disabled", FAINT)],
+        bordercolor=[("disabled", BORDER)],
+        lightcolor=[*switched_off, ("pressed", CARD), ("active", HOVER)],
+        darkcolor=[*switched_off, ("pressed", CARD), ("active", HOVER)],
     )
-    style.configure(
-        "Accent.TButton", background=ACCENT, foreground="#ffffff", bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT
-    )
-    style.map(
-        "Accent.TButton",
-        background=[("disabled", AXIS), ("pressed", ACCENT_DARK), ("active", "#256abf")],
-        foreground=[("disabled", "#ffffff")],
-        bordercolor=[("disabled", AXIS)],
-        lightcolor=[("disabled", AXIS)],
-        darkcolor=[("disabled", AXIS)],
-    )
-
+    filled = dict(background=ACCENT_FILL, foreground=ON_FILL, bordercolor=ACCENT_FILL, lightcolor=ACCENT_FILL,
+                  darkcolor=ACCENT_FILL)
+    filled_states = [*switched_off, ("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER)]
+    filled_map = dict(background=filled_states, foreground=[("disabled", FAINT)],
+                      bordercolor=[("disabled", BORDER), ("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER)],
+                      lightcolor=filled_states, darkcolor=filled_states)
+    style.configure("Accent.TButton", **filled)
+    style.map("Accent.TButton", **filled_map)
     # Large buttons for the person's Continue and Stop answers in the Coach tab.
     style.configure("Big.TButton", padding=(px(14), px(12)), font=FONTS["heading"])
-    style.configure("BigAccent.TButton", padding=(px(14), px(12)), font=FONTS["heading"], background=ACCENT,
-                    foreground="#ffffff", bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
-    style.map(
-        "BigAccent.TButton",
-        background=[("disabled", AXIS), ("pressed", ACCENT_DARK), ("active", "#256abf")],
-        foreground=[("disabled", "#ffffff")],
-        bordercolor=[("disabled", AXIS)],
-        lightcolor=[("disabled", AXIS)],
-        darkcolor=[("disabled", AXIS)],
-    )
-    style.configure("Note.TLabel", background="#fdf3d8", foreground=INK, padding=(px(10), px(6)))
+    style.configure("BigAccent.TButton", padding=(px(14), px(12)), font=FONTS["heading"], **filled)
+    style.map("BigAccent.TButton", **filled_map)
 
     # A two-way switch made of radio buttons, for the choice of agent in the Coach tab.
     style.configure("Switch.Toolbutton", padding=(px(8), px(4)), anchor="center", font=FONTS["small_bold"],
-                    background=CARD, foreground=INK_2, bordercolor=AXIS, lightcolor=CARD, darkcolor=CARD,
+                    background=RAISED, foreground=INK_2, bordercolor=EDGE, lightcolor=RAISED, darkcolor=RAISED,
                     relief="solid", borderwidth=1)
     style.map(
         "Switch.Toolbutton",
-        background=[("selected", ACCENT), ("pressed", GRID), ("active", "#f0efec")],
-        foreground=[("selected", "#ffffff")],
-        bordercolor=[("selected", ACCENT)],
-        lightcolor=[("selected", ACCENT)],
-        darkcolor=[("selected", ACCENT)],
+        background=[("selected", ACCENT_FILL), ("pressed", CARD), ("active", HOVER)],
+        foreground=[("selected", ON_FILL)],
+        bordercolor=[("selected", ACCENT_FILL)],
+        lightcolor=[("selected", ACCENT_FILL), ("active", HOVER)],
+        darkcolor=[("selected", ACCENT_FILL), ("active", HOVER)],
     )
 
-    style.configure("TCheckbutton", background=CARD, foreground=INK, indicatorbackground=CARD,
-                    indicatorforeground="#ffffff", indicatormargin=(0, 0, px(6), 0), indicatorsize=px(13),
-                    upperbordercolor=AXIS, lowerbordercolor=AXIS)
+    style.configure("TCheckbutton", background=CARD, foreground=INK, indicatorbackground=RAISED,
+                    indicatorforeground=ON_FILL, indicatormargin=(0, 0, px(6), 0), indicatorsize=px(13),
+                    upperbordercolor=EDGE, lowerbordercolor=EDGE)
     style.map(
         "TCheckbutton",
         background=[("active", CARD)],
-        indicatorbackground=[("selected", ACCENT), ("active", "#f0efec")],
-        upperbordercolor=[("selected", ACCENT)],
-        lowerbordercolor=[("selected", ACCENT)],
+        indicatorbackground=[("selected", ACCENT_FILL), ("active", HOVER)],
+        upperbordercolor=[("selected", ACCENT_FILL)],
+        lowerbordercolor=[("selected", ACCENT_FILL)],
     )
-    style.configure("TEntry", fieldbackground=CARD, bordercolor=AXIS, padding=px(4))
-    style.configure("TCombobox", fieldbackground=CARD, background=CARD, bordercolor=AXIS, padding=px(4),
-                    arrowcolor=INK_2, arrowsize=px(14))
-    style.map("TCombobox", fieldbackground=[("readonly", CARD)], selectbackground=[("readonly", CARD)],
-              selectforeground=[("readonly", INK)])
-    style.configure("TSpinbox", fieldbackground=CARD, bordercolor=AXIS, padding=px(4), arrowcolor=INK_2,
-                    arrowsize=px(11))
 
+    # --- fields ---
+    field = dict(fieldbackground=RAISED, foreground=INK, bordercolor=EDGE, lightcolor=RAISED, darkcolor=RAISED,
+                 padding=px(4))
+    style.configure("TEntry", **field)
+    style.configure("TCombobox", background=RAISED, arrowcolor=INK_2, arrowsize=px(14), **field)
+    style.map("TCombobox", fieldbackground=[("readonly", RAISED)], background=[("active", HOVER)],
+              foreground=[("disabled", FAINT)], selectbackground=[("readonly", RAISED)],
+              selectforeground=[("readonly", INK)])
+    style.configure("TSpinbox", background=RAISED, arrowcolor=INK_2, arrowsize=px(11), **field)
+    style.map("TSpinbox", background=[("active", HOVER)])
+
+    # --- tabs and tables ---
     style.configure("TNotebook", background=PAGE, borderwidth=0, tabmargins=(px(12), px(6), px(12), 0))
-    style.configure("TNotebook.Tab", padding=(px(18), px(8)), background=PAGE, foreground=INK_2, font=FONTS["bold"])
+    style.configure("TNotebook.Tab", padding=(px(18), px(8)), background=PAGE, foreground=INK_2, font=FONTS["bold"],
+                    bordercolor=BORDER)
     style.map(
         "TNotebook.Tab",
-        background=[("selected", CARD), ("active", "#ecebe6")],
+        background=[("selected", CARD), ("active", CARD)],
         foreground=[("selected", INK)],
+        lightcolor=[("selected", CARD), ("active", CARD)],
         padding=[("selected", (px(18), px(8)))],
         expand=[("selected", (0, 0, 0, 0))],
     )
     style.configure(
         "Treeview", background=CARD, fieldbackground=CARD, foreground=INK, rowheight=px(26), bordercolor=BORDER,
-        borderwidth=0, indent=px(8),
+        lightcolor=CARD, darkcolor=CARD, borderwidth=0, indent=px(8),
     )
-    style.map("Treeview", background=[("selected", "#dbe9fb")], foreground=[("selected", INK)])
-    style.configure("Treeview.Heading", background="#f3f2ee", foreground=INK_2, font=FONTS["bold"], relief="flat",
-                    padding=(px(6), px(5)))
-    style.map("Treeview.Heading", background=[("active", "#ecebe6")])
+    style.map("Treeview", background=[("selected", SELECT)], foreground=[("selected", INK)])
+    style.configure("Treeview.Heading", background=RAISED, foreground=INK_2, font=FONTS["bold"], relief="flat",
+                    bordercolor=RAISED, lightcolor=RAISED, darkcolor=RAISED, padding=(px(6), px(5)))
+    style.map("Treeview.Heading", background=[("active", HOVER)])
 
+    # --- bars, sliders and scrollbars ---
     style.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=TRACK, bordercolor=TRACK,
                     lightcolor=ACCENT, darkcolor=ACCENT, thickness=px(6))
-    style.configure("Horizontal.TScale", background=CARD, troughcolor=GRID, sliderlength=px(22),
-                    sliderthickness=px(14))
-    style.configure("Vertical.TScrollbar", background=CARD, troughcolor=PAGE, bordercolor=PAGE, arrowcolor=INK_2,
-                    arrowsize=px(13))
+    style.configure("Horizontal.TScale", background=MUTED, troughcolor=TRACK, bordercolor=TRACK, lightcolor=MUTED,
+                    darkcolor=MUTED, sliderlength=px(22), sliderthickness=px(14))
+    style.map("Horizontal.TScale", background=[("active", INK_2)], lightcolor=[("active", INK_2)],
+              darkcolor=[("active", INK_2)])
+    for bar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+        style.configure(bar, background=EDGE, troughcolor=CARD, bordercolor=CARD, lightcolor=EDGE, darkcolor=EDGE,
+                        arrowcolor=INK_2, arrowsize=px(13))
+        style.map(bar, background=[("disabled", CARD), ("active", QUIET)], lightcolor=[("disabled", CARD)],
+                  darkcolor=[("disabled", CARD)], arrowcolor=[("disabled", BORDER)])
     style.configure("TSeparator", background=BORDER)
+
+
+@contextmanager
+def print_colors():
+    """Light colors while a chart is drawn for a saved report: it will be read on paper.
+
+    Use it as `with theme.print_colors():` around drawing and saving the figure.
+    """
+    on_screen = {name: globals()[name] for name in PRINT_COLORS}
+    globals().update(PRINT_COLORS)
+    setup_matplotlib()
+    try:
+        yield
+    finally:
+        globals().update(on_screen)
+        setup_matplotlib()
 
 
 def setup_matplotlib() -> None:

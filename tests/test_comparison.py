@@ -64,6 +64,8 @@ class TwoAgentsAtTheSameSteps(unittest.TestCase):
         self.assertIn("2 logged steps at which only one agent decided are left out", warnings)
         many = comparison.compare(session(["fear"] * 7) * 5)
         self.assertEqual(many.warnings(), [])
+        one = comparison.compare(session(["fear"]))
+        self.assertIn("Only 1 step was compared", " ".join(one.warnings()))
 
 
 class StepsWithOneAgentOnly(unittest.TestCase):

@@ -1,14 +1,11 @@
-"""Tests for the live smoothing and the training-history reader."""
+"""Tests for the live smoothing and the emotion names and colors."""
 
-import tempfile
 import unittest
-from pathlib import Path
 
 import numpy as np
 
 from purrari.smoothing import ChangeCounter, EmotionSmoother, pick_label
 from purrari.theme import color_for, display_name, emotion_key, is_emotion_model
-from purrari.training_log import history_from_checkpoint, history_from_csv
 
 
 class SmoothingTests(unittest.TestCase):
@@ -48,6 +45,15 @@ class SmoothingTests(unittest.TestCase):
         self.assertEqual(counter.changes, 2)
 
 
+class TimelineTests(unittest.TestCase):
+    def test_a_stretch_that_was_never_looked_at_stays_empty(self):
+        from purrari.ui.widgets import Timeline
+
+        samples = [(0.0, "a"), (0.1, "a"), (4.0, "a"), (30.0, "b"), (30.1, None), (30.2, "b")]
+        self.assertEqual(Timeline._runs(samples, 50.0),
+                         [(0.0, 1.1, "a"), (4.0, 5.0, "a"), (30.0, 30.1, "b"), (30.2, 31.2, "b")])
+
+
 class ThemeTests(unittest.TestCase):
     def test_names_and_colors(self):
         self.assertEqual(emotion_key("Angry"), "anger")
@@ -55,35 +61,6 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(color_for("Happy"), color_for("happiness"))
         self.assertTrue(is_emotion_model({0: "Happy", 1: "anger", 2: "Sad"}))
         self.assertFalse(is_emotion_model({0: "Finger"}))
-
-
-class TrainingHistoryTests(unittest.TestCase):
-    TABLE = {
-        "epoch": [1, 2, 3],
-        "time": [10.0, 20.0, 30.0],
-        "train/box_loss": [1.5, 1.2, 1.0],
-        "val/box_loss": [1.6, 1.3, 1.4],
-        "metrics/mAP50(B)": [0.3, 0.6, 0.5],
-        "metrics/mAP50-95(B)": [0.2, 0.4, 0.3],
-    }
-
-    def test_history_from_checkpoint(self):
-        history = history_from_checkpoint(self.TABLE, "model.pt")
-        self.assertEqual(history.loss_names, ["box_loss"])
-        self.assertEqual(history.best_epoch, 2)
-        self.assertAlmostEqual(history.row(3)["val/box_loss"], 1.4)
-        self.assertIsNone(history_from_checkpoint(None, "model.pt"))
-
-    def test_history_from_csv_with_padded_headers(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "results.csv"
-            keys = list(self.TABLE)
-            lines = [",".join(f"  {k}" for k in keys)]  # old Ultralytics versions pad the column names
-            lines += [",".join(str(self.TABLE[k][i]) for k in keys) for i in range(3)]
-            path.write_text("\n".join(lines) + "\n")
-            history = history_from_csv(path)
-            self.assertEqual(history.best_epoch, 2)
-            self.assertEqual(list(history.epochs), [1, 2, 3])
 
 
 if __name__ == "__main__":

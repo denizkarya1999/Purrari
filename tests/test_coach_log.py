@@ -172,6 +172,14 @@ class TextLog(unittest.TestCase):
                                      "  Person said: stop"])
         self.assertEqual(lines[-2:], ["  Agents: same", "  On screen: if-then rules"])
 
+    def test_a_step_of_a_video_has_no_on_screen_line_and_is_read_back(self):
+        rows = session(["fear"] * 3, on_screen="")
+        lines = coach_log.step_lines(rows[0])
+        self.assertEqual(lines[-2:], ["  Agents: same", "  Camera to advice: 60 ms"])
+        self.assertFalse(any(line.startswith("  On screen") for line in lines))
+        text = coach_log.log_text(rows, NOTES)
+        self.assertEqual(coach_log.parse_log(text), (NOTES, rows))
+
     def test_the_log_is_the_notes_then_the_steps(self):
         text = coach_log.log_text(self.rows[:2], NOTES)
         blocks = text.split("\n\n")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -54,23 +54,6 @@ class FrameResult:
             detections, self.candidates, self.preprocess_ms, self.inference_ms, self.postprocess_ms,
             self.total_ms, self.image_size,
         )
-
-
-@dataclass
-class ModelInfo:
-    """Facts about the loaded model, shown in the Training results tab."""
-
-    path: Path
-    file_size_mb: float
-    format: str
-    names: dict[int, str]
-    device: str
-    parameters: int | None = None
-    trained_on: str | None = None  # date the checkpoint was written
-    ultralytics_version: str | None = None
-    train_args: dict = field(default_factory=dict)
-    train_metrics: dict = field(default_factory=dict)
-    train_results: dict | None = None  # results.csv stored inside the checkpoint
 
 
 def box_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -169,19 +152,14 @@ class EmotionDetector:
             raise FileNotFoundError(f"Model file not found: {self.path}")
 
         load_path = self.path
-        self.format = "PyTorch"
-        if is_torchscript(self.path):
-            self.format = "TorchScript"
-            if self.path.suffix.lower() != ".torchscript":
-                # Ultralytics picks the loader from the extension, so give it the right one.
-                cache = config.OUTPUTS_DIR / ".cache"
-                cache.mkdir(parents=True, exist_ok=True)
-                load_path = cache / (self.path.stem + ".torchscript")
-                if load_path.is_symlink() or load_path.exists():
-                    load_path.unlink()
-                load_path.symlink_to(self.path.resolve())
-        elif self.path.suffix.lower() == ".onnx":
-            self.format = "ONNX"
+        if is_torchscript(self.path) and self.path.suffix.lower() != ".torchscript":
+            # Ultralytics picks the loader from the extension, so give it the right one.
+            cache = config.OUTPUTS_DIR / ".cache"
+            cache.mkdir(parents=True, exist_ok=True)
+            load_path = cache / (self.path.stem + ".torchscript")
+            if load_path.is_symlink() or load_path.exists():
+                load_path.unlink()
+            load_path.symlink_to(self.path.resolve())
 
         self.model = YOLO(str(load_path), task="detect")
         self.names: dict[int, str] = {int(k): str(v) for k, v in self.model.names.items()}
@@ -233,24 +211,3 @@ class EmotionDetector:
             total_ms=total_ms,
             image_size=(width, height),
         ).with_threshold(confidence, one_box_per_face)
-
-    def info(self) -> ModelInfo:
-        """Collect what the checkpoint says about itself and its training run."""
-        info = ModelInfo(
-            path=self.path,
-            file_size_mb=self.path.stat().st_size / 1e6,
-            format=self.format,
-            names=self.names,
-            device=device_label(self.device),
-        )
-        checkpoint = getattr(self.model, "ckpt", None) or {}
-        if isinstance(checkpoint, dict):
-            info.trained_on = checkpoint.get("date")
-            info.ultralytics_version = checkpoint.get("version")
-            info.train_args = dict(checkpoint.get("train_args") or {})
-            info.train_metrics = dict(checkpoint.get("train_metrics") or {})
-            info.train_results = checkpoint.get("train_results") or None
-        network = getattr(self.model, "model", None)
-        if hasattr(network, "parameters"):
-            info.parameters = sum(p.numel() for p in network.parameters())
-        return info

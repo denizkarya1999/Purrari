@@ -1,4 +1,15 @@
-"""Files tab: run the model on images and videos chosen from disk."""
+"""File tab (Local File Inference with Actions): the model on images and videos chosen from disk.
+
+For a video the two agents also decide on actions, as in the Coach tab: the
+averaged emotion of the main face is what both see, and every few seconds of the
+video each agent's own action is taken in its own exchange (see session.Session).
+The steps are listed under the picture and saved as a text file, in the same
+format as the Coach's session log, so the Action comparison tab reads it too.
+Nobody can press Continue or Stop in a video, so an exchange never gets an answer
+and the if-then rules can go on asking without end. So when the exchange of either
+agent is over, a new exchange begins for both with the next step: that keeps both
+agents deciding at the same steps, which is what the comparison needs.
+"""
 
 from __future__ import annotations
 
@@ -15,9 +26,17 @@ import cv2
 
 from .. import config, drawing, theme
 from ..detector import FrameResult, emotion_scores
+from ..planner import AGENTS, Observation
+from ..session import Session
+from ..smoothing import EmotionSmoother, pick_label
 from ..theme import px
 from ..video import VideoWorker
+from .steps import AGENT_TITLES, StepsTable, save_log, steps_summary, title_of
 from .widgets import BarList, Card, FlowRow, ImageView, Timeline, labeled_scale, rows_to_show
+
+HINT = ("Add images to analyse them, or open a video.\n\nFor a video the two agents also decide on actions, "
+        "and the action log can be saved as a text file.")
+FRAME_RATE_WHEN_UNKNOWN = 30.0  # for a video file that does not say how fast it plays
 
 
 class FilesTab(ttk.Frame):
@@ -38,6 +57,12 @@ class FilesTab(ttk.Frame):
         self.video_settings = {"confidence": config.DEFAULT_CONFIDENCE, "one_box": True, "mirror": False}
         self.video_log: dict[int, tuple] = {}  # frame number -> (seconds, class id or None, confidence, faces)
         self.seeking = False
+        # For a video: both agents on the averaged emotion of the main face, a step every few seconds of the video.
+        self.session: Session | None = None
+        self.smoother: EmotionSmoother | None = None
+        self.step_seconds = tk.DoubleVar(value=config.DEFAULT_STEP_SECONDS)
+        self.next_step_at = 0.0  # place in the video, in seconds
+        self.last_index = -1  # the frame shown last: the next one follows it unless the video jumped
 
         self._build()
         for variable in (app.confidence, app.one_box):
@@ -83,7 +108,7 @@ class FilesTab(ttk.Frame):
         middle.grid(row=0, column=1, sticky="nsew", padx=px(12))
         middle.columnconfigure(0, weight=1)
         middle.rowconfigure(0, weight=1)
-        self.view = ImageView(middle, hint="Add images or open a video to analyse them.", on_resize=self._redraw)
+        self.view = ImageView(middle, hint=HINT, on_resize=self._redraw)
         self.view.grid(row=0, column=0, sticky="nsew")
 
         bar = Card(middle, padding=10)
@@ -111,20 +136,39 @@ class FilesTab(ttk.Frame):
         right.grid(row=0, column=2, sticky="ns")
         # Packed first, from the bottom, so a low window never hides the button.
         ttk.Button(right.body, text="Save annotated image…", command=self.save_image).pack(
-            side="bottom", anchor="w", pady=(px(14), 0))
-        self.faces_table = ttk.Treeview(right.body, columns=("emotion", "confidence", "size"), show="headings", height=6)
+            side="bottom", anchor="w", pady=(px(10), 0))
+        self.faces_table = ttk.Treeview(right.body, columns=("emotion", "confidence", "size"), show="headings", height=3)
         for column, title, width in (("emotion", "Emotion", 110), ("confidence", "Confidence", 100), ("size", "Box size", 90)):
             self.faces_table.heading(column, text=title, anchor="w")
             self.faces_table.column(column, width=px(width), anchor="w")
         self.faces_table.pack(fill="x")
         ttk.Label(right.body, text="Confidence per emotion", style="CardHeading.TLabel").pack(
-            anchor="w", pady=(px(16), 0))
+            anchor="w", pady=(px(12), 0))
         ttk.Label(right.body, text="For the largest face in the image.", style="CardMuted.TLabel").pack(
             anchor="w", pady=(0, px(6)))
         self.bars = BarList(right.body)
         self.bars.pack(fill="x")
         self.timing = ttk.Label(right.body, text="", style="CardMuted.TLabel", wraplength=px(270), justify="left")
-        self.timing.pack(anchor="w", pady=(px(14), 0))
+        self.timing.pack(anchor="w", pady=(px(8), 0))
+
+        # --- under everything, for a video: what each agent decides ---
+        self.actions = Card(self, padding=10)
+        heading = ttk.Frame(self.actions.body, style="Card.TFrame")
+        heading.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(heading, text="Actions of both agents", style="CardHeading.TLabel").pack(side="left")
+        self.actions_summary = ttk.Label(heading, text="", style="CardMuted.TLabel")
+        self.actions_summary.pack(side="right")
+        row = FlowRow(self.actions.body, gap=18)  # wraps in a narrow window, so the button keeps its text
+        row.pack(fill="x", pady=(0, px(8)))
+        self.log_button = row.add(ttk.Button(row, text="Save action log…", style="Accent.TButton",
+                                             command=self.save_action_log, state="disabled"))
+        row.add(labeled_scale(row, "Step every", self.step_seconds, 1.0, 10.0, lambda v: f"{v:.1f} s", width=90))
+        # What each agent would do now, in its own exchange. Last in the row: their length changes.
+        self.now_labels = {agent: row.add(ttk.Label(row, text="", style="Card.TLabel")) for agent in AGENTS}
+        self.steps_table = StepsTable(self.actions.body, ("step", "exchange", "time", "emotion", "looks",
+                                                          "search_stage", "search", "rules_stage", "rules", "agents"),
+                                      height=4)
+        self.steps_table.pack(fill="x")
         self.refresh_model()
 
     # ---------------------------------------------------------------- helpers
@@ -296,8 +340,8 @@ class FilesTab(ttk.Frame):
                                                        f"{x2 - x1:.0f}×{y2 - y1:.0f}"))
         scores = emotion_scores(judged.main_face, judged.candidates, detector.n_classes)
         self.bars.set_rows([(names[i], float(scores[i]), colors[i], f"{scores[i]:.0%}") for i in rows_to_show(scores)])
-        self.timing.configure(text=f"Model time {judged.inference_ms:.0f} ms, {judged.total_ms:.0f} ms with "
-                                   "preparing the image and reading the boxes.")
+        # One line: with a video open there is no room for a second one.
+        self.timing.configure(text=f"Model {judged.inference_ms:.0f} ms  ·  whole image {judged.total_ms:.0f} ms")
 
     def clear(self) -> None:
         self.batch_stop.set()
@@ -307,7 +351,7 @@ class FilesTab(ttk.Frame):
         self.failed.clear()
         self.current = self.current_frame = self.last_image = None
         self.file_list.delete(*self.file_list.get_children())
-        self.view.clear("Add images or open a video to analyse them.")
+        self.view.clear(HINT)
         self.caption.configure(text="")
         self._show_details(None)
         self._update_summary()
@@ -323,28 +367,43 @@ class FilesTab(ttk.Frame):
         if not path:
             return
         self.stop_video()
+        detector = self.app.detector
         self.video_path = Path(path)
         self.video_log = {}
-        self.video = VideoWorker(str(path), self.app.detector, self.video_settings, live=False)
+        self.session = Session(self.app.planner_settings)
+        self.smoother = EmotionSmoother(detector.n_classes, config.DEFAULT_SMOOTHING_SECONDS)
+        self.next_step_at, self.last_index = float(self.step_seconds.get()), -1
+        self.steps_table.clear()
+        self.log_button.configure(state="disabled")
+        self.video = VideoWorker(str(path), detector, self.video_settings, live=False)
         self.video.start()
         self.video_bar.pack(fill="x", pady=(px(10), 0))
         self.video_timeline.pack(fill="x", pady=(px(10), 0))
+        self.actions.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
         self.play_button.configure(text="Pause")
         self.caption.configure(text=self.video_path.name)
-        self.app.set_status(f"Playing {self.video_path.name}. Every frame is analysed.")
+        self._show_actions()
+        self.app.set_status(f"Playing {self.video_path.name}. Every frame is analysed, and both agents decide on "
+                            "an action at every step.")
 
     def stop_video(self) -> None:
         if self.video:
             self.video.stop()
             self.video = None
-        if hasattr(self, "video_bar"):
+        self.session = None
+        if hasattr(self, "actions"):
             self.video_bar.pack_forget()
             self.video_timeline.pack_forget()
+            self.actions.grid_remove()
 
     def toggle_video(self) -> None:
-        if self.video:
-            self.video.set_paused(not self.video.paused)
-            self.play_button.configure(text="Play" if self.video.paused else "Pause")
+        if not self.video:
+            return
+        if not self.video.is_alive():  # it played to its end: begin again, with a new action log
+            self.open_video(self.video_path)
+            return
+        self.video.set_paused(not self.video.paused)
+        self.play_button.configure(text="Play" if self.video.paused else "Pause")
 
     def _seek(self, _event) -> None:
         self.seeking = False
@@ -364,7 +423,9 @@ class FilesTab(ttk.Frame):
                 elif packet.kind == "end":
                     self.play_button.configure(text="Play")
                     video.set_paused(True)
-                    self.app.set_status(f"Finished {self.video_path.name}: {len(self.video_log)} frames analysed.")
+                    self._show_actions()
+                    self.app.set_status(f"Finished {self.video_path.name}: {len(self.video_log)} frames analysed, "
+                                        f"{steps_summary(self.session)}.")
                 else:
                     self.stop_video()
                     self.view.clear(packet.message)
@@ -388,12 +449,92 @@ class FilesTab(ttk.Frame):
         if not self.seeking and video.frame_count > 1:
             self.position.set(packet.index / (video.frame_count - 1))
         self.time_label.configure(text=f"{_clock(packet.seconds)} / {_clock(duration)}")
+        self._agents_see(packet)
         if packet.index % 3 == 0:  # the side panels do not need every frame
             self._show_details(result)
+            self._show_actions()
             colors = self._class_colors()
             samples = [(seconds, colors[c] if c is not None else None)
                        for _, (seconds, c, _, _) in sorted(self.video_log.items())]
             self.video_timeline.set_data([samples], 0.0, max(duration, packet.seconds), "0:00", _clock(duration))
+
+    # ---------------------------------------------------- actions for a video
+    def _agents_see(self, packet) -> None:
+        """Show both agents the averaged emotion of this frame and, when it is time, take a step."""
+        detector, video, session = self.app.detector, self.video, self.session
+        # The clock is the video's own, so the same video gives the same steps however fast it is analysed.
+        seconds = packet.seconds if video.fps > 0 else packet.index / FRAME_RATE_WHEN_UNKNOWN
+        if packet.index != self.last_index + 1:  # the video jumped: these frames do not follow the ones before
+            self.smoother.reset()
+            session.restart()
+            self.next_step_at = seconds + float(self.step_seconds.get())
+            self.app.set_status("The video jumped, so a new exchange begins for both agents.")
+        self.last_index = packet.index
+
+        result = packet.result
+        scores = emotion_scores(result.main_face, result.candidates, detector.n_classes)
+        averaged = self.smoother.update(scores, seconds)
+        label = pick_label(averaged, self.video_settings["confidence"])
+        session.see(Observation(detector.names[label], float(averaged[label])) if label is not None
+                    else Observation())
+        if seconds >= self.next_step_at:
+            if any(session.outcome(agent) for agent in AGENTS):
+                session.restart()  # one exchange is over: the next one begins for both, with this step
+            row = session.step("timer", seconds)
+            if row:
+                self.steps_table.add(row)
+                self.log_button.configure(state="normal")
+            self.next_step_at += float(self.step_seconds.get())
+            if self.next_step_at <= seconds:  # the interval was made shorter than the time already gone by
+                self.next_step_at = seconds + float(self.step_seconds.get())
+
+    def planner_settings_changed(self) -> None:
+        """The costs or emotion groups were changed: for a video that is open, both agents decide again."""
+        if self.session is not None:
+            self.session.use(self.app.planner_settings)
+            self._show_actions()
+
+    def _show_actions(self) -> None:
+        """What each agent would do now, and the session in a few words."""
+        session = self.session
+        if session is None:
+            return
+        for agent in AGENTS:
+            action, over = session.advice[agent].action, session.outcome(agent)
+            stage = session.settings.stage_name(session.states[agent].stage)
+            now = f"exchange {over}" if over else f"{title_of(action)}, at the {stage} stage"
+            self.now_labels[agent].configure(text=f"{AGENT_TITLES[agent]}: {now}")
+        self.actions_summary.configure(text=f"{steps_summary(session)}  ·  exchange {session.exchange}")
+
+    def action_log_notes(self) -> list[str]:
+        """The top of the saved action log: the video, what was used and the counts."""
+        detector, video = self.app.detector, self.video
+        rate = f"{video.fps:.1f} frames per second" if video.fps > 0 else (
+            f"frame rate unknown, taken as {FRAME_RATE_WHEN_UNKNOWN:.0f} per second")
+        setup = [
+            f"Video: {self.video_path.name} ({video.frame_count} frames, {rate})",
+            f"Model: {detector.path.name if detector else ''}",
+            f"Detection confidence threshold: {self.video_settings['confidence']:.2f}",
+            f"Averaging window: {config.DEFAULT_SMOOTHING_SECONDS:.1f} s of the video",
+            f"A step is taken every {self.step_seconds.get():.1f} s of the video. The time of a step is its place "
+            "in the video.",
+        ]
+        more = ["Nobody can press Continue or Stop in a video, so the person says nothing at any step.",
+                "When the exchange of either agent is over, a new exchange begins for both with the next step, so "
+                "that both go on deciding at the same steps. The agent that was cut short is listed as still going. "
+                "A jump in the video also begins a new exchange.",
+                "The person in the video saw no advice, so the steps have no “On screen” line."]
+        return self.session.notes("Purrari video action log", setup, "the same video", more)
+
+    def save_action_log(self) -> None:
+        """Ask where to put the action log of the video and write it there as a text file."""
+        if self.session is None or not self.session.log:
+            return
+        path = save_log(self, self.session, self.action_log_notes(), "Save action log",
+                        f"{self.video_path.stem}_actions_{datetime.now():%Y%m%d_%H%M%S}.txt")
+        if path:
+            self.app.set_status(f"Action log saved to {path}. Open it in the Action comparison tab to compare the "
+                                "agents.")
 
     # ---------------------------------------------------------------- saving
     def save_image(self) -> None:

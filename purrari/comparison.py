@@ -1,8 +1,8 @@
-"""Action comparison: the two agents side by side, from a Coach session log.
+"""Action comparison: the two agents side by side, from a saved session log.
 
-In the log each agent runs its own exchange on the same camera input and the
-same button presses, and its decisions are written down apart from the other
-agent's. This module puts the two next to each other: how each agent's exchange
+In the log each agent runs its own exchange on the same input (the camera and the
+button presses, or a video), and its decisions are written down apart from the
+other agent's. This module puts the two next to each other: how each agent's exchange
 went, how often the two decided on the same action at the same step, where they
 differ, and, when the log carries reference actions, how often each agent matches
 them.
@@ -24,14 +24,15 @@ from .planner import ACTIONS, AGENTS, RULE_AGENT, RULES, SEARCH_AGENT
 
 FEW_STEPS = 30  # below this the interval is too wide to say much
 METHOD = (
-    "Each agent runs its own exchange on the same camera input and the same button presses. At a step each agent "
-    "decides in the state of its own exchange, and its own action is taken there. So after the agents differ, each "
-    "one goes on from the state its own choice led to, and the two may stand at different stages. A step is "
-    "compared when both agents decided on an action at it; steps where one agent's exchange was already over, or "
-    "where it was not logged, are left out. The person in front of the camera saw the advice of one agent only "
-    "(“On screen” in the log), so the exchange of the other agent assumes the person would have looked and pressed "
-    "the same. The interval is a 95% Wilson interval; it treats the steps as independent, which steps of one "
-    "exchange are not, so read it as a rough guide."
+    "Each agent runs its own exchange on the same input: the camera and the button presses, or a video. At a step "
+    "each agent decides in the state of its own exchange, and its own action is taken there. So after the agents "
+    "differ, each one goes on from the state its own choice led to, and the two may stand at different stages. A "
+    "step is compared when both agents decided on an action at it; steps where one agent's exchange was already "
+    "over, or where it was not logged, are left out. In a Coach session the person in front of the camera saw the "
+    "advice of one agent only (“On screen” in the log), so the exchange of the other agent assumes the person would "
+    "have looked and pressed the same. The person in a video saw no advice at all, so there both exchanges assume "
+    "that. The interval is a 95% Wilson interval; it treats the steps as independent, which steps of one exchange "
+    "are not, so read it as a rough guide."
 )
 STILL_GOING = "still going at the last logged step"
 
@@ -132,7 +133,8 @@ class Comparison:
             notes.append("At no step did both agents decide on an action, so there is nothing to compare. Switch on "
                          "both “Log the actions of” options in the Coach tab.")
         elif len(self.both) < FEW_STEPS:
-            notes.append(f"Only {len(self.both)} steps were compared. With so few steps the interval is wide.")
+            compared = "1 step was" if len(self.both) == 1 else f"{len(self.both)} steps were"
+            notes.append(f"Only {compared} compared. With so few steps the interval is wide.")
         left_out = len(self.rows) - len(self.both)
         if self.both and left_out:
             notes.append(f"{left_out} logged step{'' if left_out == 1 else 's'} at which only one agent decided "
@@ -280,8 +282,8 @@ def report_text(result: Comparison, notes: list[str], source: str) -> str:
 
     out = ["# Action comparison: uniform-cost search and if-then rules", "", f"Session log: `{source}`", ""]
     out += ["## Each agent's own exchange", "",
-            "Both agents got the same camera input and the same button presses. Each one decided apart from the "
-            "other, and its own action was taken in its own exchange.", ""]
+            "Both agents got the same input. Each one decided apart from the other, and its own action was taken "
+            "in its own exchange.", ""]
     out += _table(["Exchange", "Agent", "Steps", *ACTIONS, "Last stage", "How it stands"],
                   [[run.exchange, AGENT_LINES[run.agent], run.steps, *(run.actions.count(action) for action in ACTIONS),
                     run.last_stage, run.standing] for run in result.runs])
@@ -295,9 +297,11 @@ def report_text(result: Comparison, notes: list[str], source: str) -> str:
             f"exchange{'' if result.exchanges == 1 else 's'}.",
             f"- Steps at which both agents decided on an action: {len(result.both)}.",
             f"- Same action: {result.same.text()}.",
-            f"- Different action: {len(result.differing)}.",
-            f"- Advice on screen: uniform-cost search at {result.on_screen[SEARCH_AGENT]} steps, "
-            f"the if-then rules at {result.on_screen[RULE_AGENT]}.", ""]
+            f"- Different action: {len(result.differing)}."]
+    if any(result.on_screen[agent] for agent in AGENTS):  # a log made from a video has no advice on screen
+        out += [f"- Advice on screen: uniform-cost search at {result.on_screen[SEARCH_AGENT]} steps, "
+                f"the if-then rules at {result.on_screen[RULE_AGENT]}."]
+    out += [""]
     for warning in result.warnings():
         out += [f"> {warning}", ""]
     out += ["Steps by the action of each agent (rows: uniform-cost search, columns: if-then rules):", ""]
