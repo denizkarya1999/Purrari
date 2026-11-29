@@ -1,0 +1,7 @@
+# PyTorch is installed together with Ultralytics.
+ultralytics>=8.4.56,<9
+opencv-python>=4.10,<5
+Pillow>=10.4,<13
+matplotlib>=3.8,<4
+numpy>=1.26,<3
+PyYAML>=6,<7

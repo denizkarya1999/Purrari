@@ -1,0 +1,35 @@
+"""Paths and default settings shared by the whole application."""
+
+from pathlib import Path
+
+APP_NAME = "Purrari Face-Based Emotion Detection"
+
+ROOT = Path(__file__).resolve().parent.parent
+MODELS_DIR = ROOT / "models"    # put the trained weights here
+OUTPUTS_DIR = ROOT / "outputs"  # snapshots, session logs and evaluation reports
+ASSETS_DIR = ROOT / "assets"
+
+WEIGHT_SUFFIXES = (".pt", ".torchscript", ".onnx")
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
+VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".webm")
+
+# A face is shown (and counted) only when the model is at least this confident.
+# 0.25 is the threshold the training notebook used when it measured test accuracy.
+DEFAULT_CONFIDENCE = 0.25
+
+# Weaker detections are still collected down to this floor. They are never drawn;
+# they only fill the "confidence per emotion" bars for the main face.
+CANDIDATE_CONFIDENCE = 0.05
+
+# A detection belongs to a labeled face when their boxes overlap more than this.
+# 0.45 is what the Ultralytics confusion matrix uses, so the Evaluation tab
+# reproduces the numbers of the training notebook.
+DEFAULT_MATCH_IOU = 0.45
+
+# Boxes that overlap more than this are treated as the same face.
+SAME_FACE_IOU = 0.5
+
+# Live view: average the emotion scores over this many seconds.
+DEFAULT_SMOOTHING_SECONDS = 1.0
+
+IMAGE_SIZE = 640  # the model was trained on 640 px images
