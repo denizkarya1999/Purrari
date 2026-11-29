@@ -158,6 +158,101 @@ def draw_class_accuracy(figure: Figure, result: EvaluationResult | None) -> None
               va="center")
 
 
+def draw_test_sets(figure: Figure, rows: list[dict] | None, first_name: str, second_name: str) -> None:
+    """Accuracy per emotion on two test sets, side by side, with 95% intervals.
+
+    `rows` comes from evaluation.compare_summaries. The last row (all faces) is
+    set apart. The column on the right is the difference in percentage points.
+    """
+    if not rows:
+        _message(figure, "Evaluate both test sets (or load a saved report for one of them)\n"
+                         "to see them side by side.")
+        return
+    if len(rows) > MAX_CHART_CLASSES + 1:
+        _message(figure, "Too many classes for a readable chart. The table lists every class.")
+        return
+    figure.clear()
+    axes = figure.add_subplot(111)
+    positions = list(range(len(rows) - 1)) + [len(rows) - 0.5]  # a gap before "All faces"
+    series = ((first_name, theme.ACCENT, -0.16, "first"), (second_name, theme.SECOND, 0.16, "second"))
+    for position, row in zip(positions, rows):
+        for _, color, offset, key in series:
+            accuracy, (low, high) = row[f"{key}_accuracy"], row[f"{key}_ci"]
+            if not np.isfinite(accuracy):
+                continue
+            axes.plot([low, high], [position + offset] * 2, color=color, linewidth=2.2, alpha=0.45, zorder=2,
+                      solid_capstyle="round", clip_on=False)
+            axes.plot(accuracy, position + offset, "o", markersize=8.5, color=color, markeredgecolor=theme.CARD,
+                      markeredgewidth=2, zorder=3, clip_on=False)
+        if np.isfinite(row["difference"]):
+            axes.text(1.03, position, f"{row['difference'] * 100:+.1f}", transform=axes.get_yaxis_transform(),
+                      va="center", ha="left", color=theme.INK, fontsize=9.5,
+                      fontweight="bold" if position == positions[-1] else "normal")
+    axes.text(1.03, 1.02, "Points", transform=axes.transAxes, color=theme.INK_2, fontsize=8.5, va="bottom")
+    axes.set_yticks(positions, [theme.display_name(row["emotion"]) for row in rows])
+    axes.tick_params(axis="y", length=0, labelcolor=theme.INK_2, pad=9)
+    axes.set_ylim(positions[-1] + 0.7, -0.7)
+    axes.set_xlim(0, 1)
+    axes.set_xticks([0, 0.2, 0.4, 0.6, 0.8, 1.0], ["0%", "20%", "40%", "60%", "80%", "100%"])
+    axes.grid(axis="y", visible=False)
+    axes.spines["left"].set_visible(False)
+    axes.set_xlabel("Accuracy (faces found with the right emotion)")
+    axes.set_title("Accuracy on both test sets, with 95% interval", pad=26)
+    handles = [Line2D([], [], marker="o", linestyle="", markersize=8, color=color, label=name)
+               for name, color, _, _ in series]
+    axes.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncols=2, frameon=False,
+                handletextpad=0.2, columnspacing=1.4, borderaxespad=0.1, labelcolor=theme.INK_2, fontsize=9)
+
+
+# ----------------------------------------------------------------------------
+# Action comparison
+# ----------------------------------------------------------------------------
+
+
+def draw_agreement(figure: Figure, result) -> None:
+    """How often each agent's action is the reference action, with 95% intervals.
+
+    One row for all scored steps, then one row per reference action, so it shows
+    where the two agents part ways. `result` is a scenarios.ComparisonResult.
+    """
+    if result is None or not result.scored:
+        _message(figure, "Open scenarios with reference actions to see\nhow often each agent matches them.")
+        return
+    figure.clear()
+    axes = figure.add_subplot(111)
+    rows = [("All scored steps", result.search, result.rules)]
+    rows += [(f"Reference: {r['reference']}", r["search"], r["rules"]) for r in result.by_reference() if r["steps"]]
+    positions = [0.0] + [1.4 + index for index in range(len(rows) - 1)]  # a gap after the total
+
+    series = (("Search agent", theme.ACCENT, -0.16), ("If-then rules", theme.SECOND, 0.16))
+    for position, (_, search, rules) in zip(positions, rows):
+        for (_, color, offset), agreement in zip(series, (search, rules)):
+            low, high = agreement.interval
+            axes.plot([low, high], [position + offset] * 2, color=color, linewidth=2.2, alpha=0.45, zorder=2,
+                      solid_capstyle="round", clip_on=False)
+            axes.plot(agreement.rate, position + offset, "o", markersize=9, color=color, markeredgecolor=theme.CARD,
+                      markeredgewidth=2, zorder=3, clip_on=False)
+        weight = "bold" if position == 0 else "normal"
+        for x, agreement in ((1.03, search), (1.2, rules)):
+            axes.text(x, position, f"{agreement.matches} of {agreement.total}", transform=axes.get_yaxis_transform(),
+                      va="center", ha="left", color=theme.INK, fontsize=9.5, fontweight=weight)
+
+    axes.text(1.03, 1.02, "Search", transform=axes.transAxes, color=theme.INK_2, fontsize=8.5, va="bottom")
+    axes.text(1.2, 1.02, "Rules", transform=axes.transAxes, color=theme.INK_2, fontsize=8.5, va="bottom")
+    axes.set_yticks(positions, [name for name, _, _ in rows])
+    axes.tick_params(axis="y", length=0, labelcolor=theme.INK_2, pad=9)
+    axes.set_ylim(positions[-1] + 0.7, -0.7)
+    axes.set_xlim(0, 1)
+    axes.set_xticks([0, 0.2, 0.4, 0.6, 0.8, 1.0], ["0%", "20%", "40%", "60%", "80%", "100%"])
+    axes.grid(axis="y", visible=False)
+    axes.spines["left"].set_visible(False)
+    axes.set_xlabel("Steps where the agent's action is the reference action")
+    axes.set_title("Agreement with the reference actions, with 95% interval", pad=26)
+    handles = [Line2D([], [], marker="o", linestyle="", markersize=8, color=color, label=name) for name, color, _ in series]
+    axes.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncols=2, frameon=False,
+                handletextpad=0.2, columnspacing=1.4, borderaxespad=0.1, labelcolor=theme.INK_2, fontsize=9)
+
+
 # ----------------------------------------------------------------------------
 # Training
 # ----------------------------------------------------------------------------

@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT / "models"    # put the trained weights here
 OUTPUTS_DIR = ROOT / "outputs"  # snapshots, session logs and evaluation reports
 ASSETS_DIR = ROOT / "assets"
+SCENARIOS_DIR = ROOT / "scenarios"  # scripted scenarios for the action comparison
+EXAMPLE_SCENARIOS = SCENARIOS_DIR / "example_scenarios.yaml"
+PLANNER_SETTINGS_FILE = ROOT / "planner_settings.json"  # written by "Save as my defaults"
 
 WEIGHT_SUFFIXES = (".pt", ".torchscript", ".onnx")
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
@@ -31,5 +34,8 @@ SAME_FACE_IOU = 0.5
 
 # Live view: average the emotion scores over this many seconds.
 DEFAULT_SMOOTHING_SECONDS = 1.0
+
+# Coach tab: the recommended action is taken as done every this many seconds.
+DEFAULT_STEP_SECONDS = 3.0
 
 IMAGE_SIZE = 640  # the model was trained on 640 px images

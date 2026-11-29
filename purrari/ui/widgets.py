@@ -93,8 +93,8 @@ class ImageView(tk.Canvas):
 class BarList(tk.Canvas):
     """Horizontal bars, one row per emotion: name, thin bar, value."""
 
-    def __init__(self, parent, rows: int = 7):
-        self.row_height, self.bar, self.label_width, self.value_width = px(22), px(8), px(84), px(46)
+    def __init__(self, parent, rows: int = 7, label_width: int = 84, value_width: int = 46):
+        self.row_height, self.bar, self.label_width, self.value_width = px(22), px(8), px(label_width), px(value_width)
         super().__init__(parent, background=theme.CARD, highlightthickness=0, height=max(1, rows * self.row_height))
         self._rows: list[tuple[str, float, str, str]] = []
         self.bind("<Configure>", lambda _e: self._draw())
@@ -207,6 +207,107 @@ class Legend(tk.Canvas):
             self.create_text(x + dot + px(6), y, text=name, anchor="w", fill=theme.INK_2, font=font)
             x += needed
         self.configure(height=(y + line // 2) if self._items else 1)
+
+
+class StageTrack(tk.Canvas):
+    """The stages of the exchange as a row of dots: done, current, still to come."""
+
+    def __init__(self, parent, names: list[str]):
+        super().__init__(parent, background=theme.CARD, highlightthickness=0, height=px(40))
+        self._names = names
+        self._current = 0
+        self._ended = False
+        self.bind("<Configure>", lambda _e: self._draw())
+
+    def set(self, names: list[str], current: int, ended: bool = False) -> None:
+        """`current` is the index of the stage in progress; len(names) - 1 is the last dot."""
+        if (names, current, ended) != (self._names, self._current, self._ended):
+            self._names, self._current, self._ended = list(names), current, ended
+            self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        count, width = len(self._names), self.winfo_width()
+        if count == 0 or width < px(40):
+            return
+        radius, y = px(6), px(12)
+        font, bold = theme.FONTS.get("small"), theme.FONTS.get("small_bold")
+        slot = width / count
+        centres = [slot * (index + 0.5) for index in range(count)]
+        for index in range(count - 1):  # the line between two dots
+            done = index < self._current
+            self.create_line(centres[index] + radius + px(3), y, centres[index + 1] - radius - px(3), y,
+                             fill=theme.ACCENT if done else theme.AXIS, width=px(2))
+        for index, (name, x) in enumerate(zip(self._names, centres)):
+            if index < self._current:  # done
+                self.create_oval(x - radius, y - radius, x + radius, y + radius, fill=theme.ACCENT, outline="")
+            elif index == self._current:  # where the exchange is now
+                self.create_oval(x - radius - px(2), y - radius - px(2), x + radius + px(2), y + radius + px(2),
+                                 fill=theme.CARD, outline=theme.INK_2 if self._ended else theme.ACCENT, width=px(3))
+            else:
+                self.create_oval(x - radius, y - radius, x + radius, y + radius, fill=theme.CARD, outline=theme.AXIS,
+                                 width=px(2))
+            current = index == self._current
+            self.create_text(x, y + radius + px(13), text=name, anchor="center",
+                             fill=theme.INK if current else theme.INK_2, font=bold if current else font)
+
+
+class ActionGlyph(tk.Canvas):
+    """A round sign for the recommended action, readable at a glance.
+
+    wait = pause bars, ask permission = question mark, continue = arrow, end = square.
+    """
+
+    def __init__(self, parent, size: int = 44):
+        self._size = px(size)
+        super().__init__(parent, width=self._size, height=self._size, background=theme.CARD, highlightthickness=0)
+        self._action: str | None = None
+        self._draw()
+
+    def set(self, action: str | None) -> None:
+        if action != self._action:
+            self._action = action
+            self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        size, action = self._size, self._action
+        fill = theme.ACCENT if action else theme.TRACK
+        self.create_oval(1, 1, size - 1, size - 1, fill=fill, outline="")
+        middle, unit, white = size / 2, size / 10, "#ffffff"
+        if action == "wait":
+            for x in (middle - 1.8 * unit, middle + 0.6 * unit):
+                self.create_rectangle(x, middle - 2 * unit, x + 1.2 * unit, middle + 2 * unit, fill=white, outline="")
+        elif action == "ask permission":
+            self.create_text(middle, middle, text="?", fill=white,
+                             font=(theme.FONTS.get("family", "TkDefaultFont"), 18, "bold"))
+        elif action == "continue":
+            self.create_polygon(middle - 1.5 * unit, middle - 2.2 * unit, middle - 1.5 * unit, middle + 2.2 * unit,
+                                middle + 2.4 * unit, middle, fill=white, outline="")
+        elif action == "end":
+            self.create_rectangle(middle - 1.9 * unit, middle - 1.9 * unit, middle + 1.9 * unit, middle + 1.9 * unit,
+                                  fill=white, outline="")
+
+
+def reading_text(parent) -> tk.Text:
+    """A read-only text area with a scrollbar, for longer explanations. Fill it with `set_text`."""
+    frame = ttk.Frame(parent, style="Card.TFrame")
+    frame.pack(fill="both", expand=True)
+    text = tk.Text(frame, wrap="word", relief="flat", background=theme.CARD, foreground=theme.INK,
+                   font=theme.FONTS["body"], height=10, padx=px(4), pady=px(4), spacing1=px(2), spacing3=px(4),
+                   highlightthickness=0, state="disabled")
+    scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+    text.configure(yscrollcommand=scroll.set)
+    scroll.pack(side="right", fill="y")
+    text.pack(side="left", fill="both", expand=True)
+    return text
+
+
+def set_text(widget: tk.Text, content: str) -> None:
+    widget.configure(state="normal")
+    widget.delete("1.0", "end")
+    widget.insert("1.0", content)
+    widget.configure(state="disabled")
 
 
 def rows_to_show(values, limit: int = 7) -> list[int]:

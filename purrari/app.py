@@ -1,4 +1,4 @@
-"""The main window: header with the model, four tabs and a status bar."""
+"""The main window: header with the model, the tabs and a status bar."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import config, theme
+from .planner import PlannerSettings
 from .theme import px
 from .detector import EmotionDetector, ModelInfo, find_default_weights
 
@@ -35,6 +36,7 @@ class PurrariApp(tk.Tk):
         self.device_choice = tk.StringVar(value="Automatic")
         self._ui_tasks: queue.Queue = queue.Queue()  # work that background threads hand to the main thread
         self._loading = False
+        self.planner_settings, self._planner_settings_problem = self._load_planner_settings()
 
         self._set_icon()
         self._build()
@@ -56,6 +58,8 @@ class PurrariApp(tk.Tk):
 
     def _build(self) -> None:
         # Imported here so the window classes can refer back to this module.
+        from .ui.coach_tab import CoachTab
+        from .ui.compare_tab import CompareTab
         from .ui.evaluation_tab import EvaluationTab
         from .ui.files_tab import FilesTab
         from .ui.live_tab import LiveTab
@@ -95,11 +99,17 @@ class PurrariApp(tk.Tk):
         self.files = FilesTab(self.tabs, self)
         self.evaluation = EvaluationTab(self.tabs, self)
         self.training = TrainingTab(self.tabs, self)
+        self.coach = CoachTab(self.tabs, self)
+        self.compare = CompareTab(self.tabs, self)
         self.tabs.add(self.live, text="Live camera")
         self.tabs.add(self.files, text="Files")
         self.tabs.add(self.evaluation, text="Evaluation")
         self.tabs.add(self.training, text="Training results")
-        self.pages = [self.live, self.files, self.evaluation, self.training]
+        self.tabs.add(self.coach, text="Coach")
+        self.tabs.add(self.compare, text="Action comparison")
+        self.pages = [self.live, self.files, self.evaluation, self.training, self.coach, self.compare]
+        if self._planner_settings_problem:  # a setting that is silently ignored would change results unnoticed
+            self.after(600, lambda: messagebox.showwarning(config.APP_NAME, self._planner_settings_problem))
 
     # ------------------------------------------------- threads and status bar
     def on_ui(self, task) -> None:
@@ -124,9 +134,30 @@ class PurrariApp(tk.Tk):
         else:
             self.banner.pack_forget()
 
-    def pause_camera(self) -> None:
-        if self.live.running:
-            self.live.stop()
+    def pause_camera(self, keep=None) -> None:
+        """Stop the camera in every tab except `keep`: there is one camera and one GPU."""
+        for page in (self.live, self.coach):
+            if page is not keep and page.running:
+                page.stop()
+
+    # ---------------------------------------------------------------- planner
+    @staticmethod
+    def _load_planner_settings() -> tuple[PlannerSettings, str]:
+        """The defaults, or the user's own from planner_settings.json. Returns (settings, problem)."""
+        path = config.PLANNER_SETTINGS_FILE
+        if not path.is_file():
+            return PlannerSettings(), ""
+        try:
+            return PlannerSettings.load(path), ""
+        except (OSError, ValueError, TypeError) as error:
+            return PlannerSettings(), (f"Could not read {path.name}:\n{error}\n\nThe default planner settings "
+                                       "are used instead.")
+
+    def set_planner_settings(self, settings: PlannerSettings) -> None:
+        self.planner_settings = settings
+        self.coach.planner_settings_changed()
+        self.compare.planner_settings_changed()
+        self.set_status("Planner settings applied.")
 
     # ------------------------------------------------------------------ model
     def choose_model(self) -> None:
@@ -151,7 +182,7 @@ class PurrariApp(tk.Tk):
         if self._loading:
             return
         self._loading = True
-        self.live.stop()
+        self.pause_camera()
         self.set_status(f"Loading {Path(path).name}…")
         self.model_label.configure(text="Loading…")
         self.model_note.configure(text=Path(path).name)

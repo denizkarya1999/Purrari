@@ -146,6 +146,7 @@ def setup_tk(root) -> None:
     FONTS.update(
         family=family,
         small=tkfont.Font(family=family, size=9),
+        small_bold=tkfont.Font(family=family, size=9, weight="bold"),
         body=tkfont.Font(family=family, size=10),
         bold=tkfont.Font(family=family, size=10, weight="bold"),
         heading=tkfont.Font(family=family, size=11, weight="bold"),
@@ -204,6 +205,20 @@ def setup_tk(root) -> None:
         lightcolor=[("disabled", AXIS)],
         darkcolor=[("disabled", AXIS)],
     )
+
+    # Large buttons for the person's Continue and Stop answers in the Coach tab.
+    style.configure("Big.TButton", padding=(px(14), px(12)), font=FONTS["heading"])
+    style.configure("BigAccent.TButton", padding=(px(14), px(12)), font=FONTS["heading"], background=ACCENT,
+                    foreground="#ffffff", bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
+    style.map(
+        "BigAccent.TButton",
+        background=[("disabled", AXIS), ("pressed", ACCENT_DARK), ("active", "#256abf")],
+        foreground=[("disabled", "#ffffff")],
+        bordercolor=[("disabled", AXIS)],
+        lightcolor=[("disabled", AXIS)],
+        darkcolor=[("disabled", AXIS)],
+    )
+    style.configure("Note.TLabel", background="#fdf3d8", foreground=INK, padding=(px(10), px(6)))
 
     style.configure("TCheckbutton", background=CARD, foreground=INK, indicatorbackground=CARD,
                     indicatorforeground="#ffffff", indicatormargin=(0, 0, px(6), 0), indicatorsize=px(13),

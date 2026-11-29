@@ -28,14 +28,15 @@ class LiveTab(ttk.Frame):
         super().__init__(parent, padding=px(12))
         self.app = app
         self.worker: VideoWorker | None = None
-        self.settings = {"confidence": config.DEFAULT_CONFIDENCE, "one_box": True, "mirror": True}
+        self.settings = {"confidence": config.DEFAULT_CONFIDENCE, "one_box": True, "mirror": True, "zoom": 1.0}
+        self.zoom = tk.DoubleVar(value=1.0)
         self.smoothing_seconds = tk.DoubleVar(value=config.DEFAULT_SMOOTHING_SECONDS)
         self.mirror = tk.BooleanVar(value=True)
         self.camera = tk.StringVar(value=str(app.camera_source if app.camera_source is not None else 0))
         self.last_image = None
         self._reset_session()
         self._build()
-        for variable in (app.confidence, app.one_box, self.mirror, self.smoothing_seconds):
+        for variable in (app.confidence, app.one_box, self.mirror, self.zoom, self.smoothing_seconds):
             variable.trace_add("write", lambda *_: self._sync_settings())
         self._sync_settings()
         self.after(15, self._poll)
@@ -75,10 +76,14 @@ class LiveTab(ttk.Frame):
 
         options = ttk.Frame(controls.body, style="Card.TFrame")
         options.pack(fill="x", pady=(px(10), 0))
-        labeled_scale(options, "Confidence threshold", self.app.confidence, 0.05, 0.95, lambda v: f"{v:.0%}").pack(side="left")
-        labeled_scale(options, "Average over", self.smoothing_seconds, 0.0, 3.0, lambda v: f"{v:.1f} s").pack(
-            side="left", padx=(px(18), 0))
-        ttk.Checkbutton(options, text="One box per face", variable=self.app.one_box).pack(side="left", padx=(px(18), 0))
+        labeled_scale(options, "Confidence threshold", self.app.confidence, 0.05, 0.95, lambda v: f"{v:.0%}",
+                      width=110).pack(side="left")
+        labeled_scale(options, "Average over", self.smoothing_seconds, 0.0, 3.0, lambda v: f"{v:.1f} s",
+                      width=110).pack(side="left", padx=(px(10), 0))
+        # The model was trained on close-up faces: zooming in helps at a normal sitting distance.
+        labeled_scale(options, "Zoom", self.zoom, 1.0, 3.0, lambda v: f"{v:.1f}×", width=90).pack(
+            side="left", padx=(px(10), 0))
+        ttk.Checkbutton(options, text="One box per face", variable=self.app.one_box).pack(side="left", padx=(px(8), 0))
         ttk.Checkbutton(options, text="Mirror", variable=self.mirror).pack(side="left", padx=(px(12), 0))
 
         side = ttk.Frame(self, width=px(350))
@@ -119,6 +124,7 @@ class LiveTab(ttk.Frame):
         self.settings["confidence"] = float(self.app.confidence.get())
         self.settings["one_box"] = bool(self.app.one_box.get())
         self.settings["mirror"] = bool(self.mirror.get())
+        self.settings["zoom"] = float(self.zoom.get())
         if hasattr(self, "smoother") and self.smoother is not None:
             self.smoother.window_seconds = float(self.smoothing_seconds.get())
 
@@ -157,6 +163,7 @@ class LiveTab(ttk.Frame):
         if detector is None:
             messagebox.showinfo(config.APP_NAME, "Load a model first.")
             return
+        self.app.pause_camera(keep=self)  # the Coach tab may be using the camera
         text = self.camera.get().strip()
         source: int | str = int(text) if text.isdigit() else text  # a number is a camera, anything else a path or URL
         self._reset_session()
@@ -305,6 +312,7 @@ class LiveTab(ttk.Frame):
             file.write(f"# model: {self.app.detector.path.name}\n")
             file.write(f"# confidence threshold: {self.settings['confidence']:.2f}\n")
             file.write(f"# averaging window (s): {self.smoothing_seconds.get():.1f}\n")
+            file.write(f"# zoom: {self.zoom.get():.1f}\n")
             file.write(f"# frames: {len(self.log)}\n")
             file.write(f"# camera-to-screen latency ms: median {np.median(latencies):.1f}, "
                        f"95th percentile {np.percentile(latencies, 95):.1f}\n")

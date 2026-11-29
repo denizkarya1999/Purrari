@@ -31,6 +31,20 @@ class Packet:
     message: str = ""
 
 
+def zoom_in(frame: np.ndarray, zoom: float) -> np.ndarray:
+    """Keep the middle of the frame: zoom 2 keeps half the width and half the height.
+
+    The emotion model was trained on close-up faces. Zooming in lets it work when
+    the person sits at a normal distance from the camera.
+    """
+    if zoom <= 1.01:
+        return frame
+    height, width = frame.shape[:2]
+    new_height, new_width = max(16, int(height / zoom)), max(16, int(width / zoom))
+    top, left = (height - new_height) // 2, (width - new_width) // 2
+    return np.ascontiguousarray(frame[top:top + new_height, left:left + new_width])
+
+
 class VideoWorker(threading.Thread):
     """Read frames, run the detector and hand the results to the window.
 
@@ -43,7 +57,7 @@ class VideoWorker(threading.Thread):
         super().__init__(daemon=True)
         self.source = source
         self.detector = detector
-        self.settings = settings  # plain dict the window keeps up to date: confidence, one_box, mirror
+        self.settings = settings  # plain dict the window keeps up to date: confidence, one_box, mirror, zoom
         self.live = live
         self.packets: queue.Queue[Packet] = queue.Queue(maxsize=1 if live else 2)
         self.frame_count = 0
@@ -124,6 +138,7 @@ class VideoWorker(threading.Thread):
                 grabbed_at = time.perf_counter()
                 if self.live and self.settings.get("mirror", True):
                     frame = cv2.flip(frame, 1)
+                frame = zoom_in(frame, float(self.settings.get("zoom", 1.0)))
                 result = self.detector.predict(
                     frame,
                     confidence=float(self.settings.get("confidence", 0.25)),
