@@ -44,7 +44,13 @@ python3 -m venv .venv
 
 ## Add the model
 
-The trained weights are not part of this repository. Put the file from the training run, for example `yolo26m_emotion_best.pt`, into the `models/` folder. Purrari loads the weights it finds there at start. You can also pick any file with **Load model…**.
+The trained weights are on Hugging Face: [Purrari - Facial Emotion Recognition Model](https://huggingface.co/denizkaryaacikbas/Purrari-Facial-Emotion-Recognition-Model). Download `yolo26m_emotion_best.pt` from the model page into the `models/` folder, or use the Hugging Face command line (`pip install huggingface_hub`):
+
+```bash
+hf download denizkaryaacikbas/Purrari-Facial-Emotion-Recognition-Model yolo26m_emotion_best.pt --local-dir models
+```
+
+Purrari loads the weights it finds in `models/` at start. You can also pick any file with **Load model…**.
 
 Purrari accepts Ultralytics `.pt` weights and TorchScript exports. ONNX files can be chosen too, but that path is untested. If you load a model that is not an emotion model, the window says so and still shows that model's own classes.
 
@@ -133,6 +139,7 @@ The tests cover box matching (including equality with the Ultralytics confusion 
 
 ## Limits
 
+- **Close-up faces.** The emotion model was trained on portraits in which the face fills most of the picture. In a quick check it found a frontal face that filled about 40% or more of the picture's height and missed it at 30% or less. Sit close to the camera, and expect "no face" on wide photos.
 - The emotion colors are told apart by their labels as well as by color; some pairs are close for color-blind viewers, so every colored mark has its name next to it.
 - "Confidence per emotion" shows, for the main face, the highest confidence the model gave to each emotion among its overlapping boxes. These are detector confidences, not probabilities that add up to 100%.
 - A model with more than 12 classes gets tables but no confusion-matrix chart.

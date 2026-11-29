@@ -39,10 +39,8 @@ class TrainingHistory:
 
     @property
     def fitness(self) -> np.ndarray | None:
-        """The score Ultralytics uses to pick best.pt: 0.1 x mAP50 + 0.9 x mAP50-95."""
-        if "metrics/mAP50(B)" not in self.columns or "metrics/mAP50-95(B)" not in self.columns:
-            return None
-        return 0.1 * self.columns["metrics/mAP50(B)"] + 0.9 * self.columns["metrics/mAP50-95(B)"]
+        """The score Ultralytics 8.4 uses to pick best.pt: mAP50-95 on the validation set."""
+        return self.columns.get("metrics/mAP50-95(B)")
 
     @property
     def best_epoch(self) -> int | None:
