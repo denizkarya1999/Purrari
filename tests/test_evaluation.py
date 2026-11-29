@@ -12,11 +12,19 @@ from purrari.detector import Detection, box_iou, emotion_scores, merge_same_face
 from purrari.evaluation import (
     EvaluationResult,
     add_to_matrix,
+    compare_summaries,
+    difference_interval,
+    evaluate,
     load_dataset,
+    load_summary,
     map_classes,
     match_faces,
     read_labels,
+    save_report,
+    save_test_set_comparison,
     score_image,
+    score_whole_image,
+    unknown_classes,
     wilson_interval,
 )
 
@@ -203,3 +211,151 @@ class DatasetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeDetector:
+    """Stands in for the model: the brightness of the test image decides what it 'detects'.
+
+    Gray level 10 * k means emotion k with confidence 0.9; a black image means no detection.
+    """
+
+    names = {0: "Happy", 1: "Neutral", 2: "Sad", 3: "Surprise", 4: "anger", 5: "disgust", 6: "fear"}
+    n_classes = 7
+    path = Path("fake.pt")
+
+    def warm_up(self):
+        pass
+
+    def predict(self, frame, confidence=0.25, one_box_per_face=False):
+        from purrari.detector import FrameResult
+
+        level = int(round(float(frame.mean())))
+        detections = []
+        if level > 0:
+            height, width = frame.shape[:2]
+            detections = [det((0, 0, width, height), level // 10 - 1, 0.9),
+                          det((0, 0, width // 2, height // 2), 6, 0.3)]  # a weaker second box
+        return FrameResult(detections=detections, candidates=detections, inference_ms=1.0, total_ms=2.0)
+
+
+def write_gray(path: Path, level: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(path), np.full((32, 32, 3), level, dtype=np.uint8))
+
+
+class FolderDatasetTests(unittest.TestCase):
+    """Datasets with one folder per emotion, the usual shape of an independent test set."""
+
+    def _make(self, root: Path) -> None:
+        # angry: two right, one missed.  happy: one right, one called Sad.  contempt: unknown to the model.
+        for name, levels in (("angry", [50, 50, 0]), ("happy", [10, 30]), ("contempt", [20])):
+            for index, level in enumerate(levels):
+                write_gray(root / "test" / name / f"{index}.png", level)
+        write_gray(root / "train" / "happy" / "0.png", 10)
+        write_gray(root / "train" / "angry" / "0.png", 50)
+
+    def test_folders_are_read_as_classes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self._make(Path(folder))
+            dataset = load_dataset(folder)
+            self.assertEqual(dataset.kind, "one folder per emotion")
+            self.assertEqual(dataset.names, ["angry", "contempt", "happy"])
+            self.assertEqual({split: len(images) for split, images in dataset.splits.items()}, {"test": 6, "train": 2})
+            image = Path(folder) / "test" / "happy" / "0.png"
+            self.assertEqual(dataset.names[dataset.image_labels[image]], "happy")
+            # the split folder itself can be opened too
+            self.assertEqual(len(load_dataset(Path(folder) / "test").splits["test"]), 6)
+
+    def test_yolo_folders_are_not_mistaken_for_class_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for split in ("train", "test"):
+                write_gray(root / split / "images" / "a.png", 10)
+                (root / split / "labels").mkdir(parents=True)
+                (root / split / "labels" / "a.txt").write_text("0 0.5 0.5 1 1\n")
+            self.assertEqual(load_dataset(root).kind, "YOLO boxes")
+
+    def test_unknown_classes_are_an_error_unless_skipped(self):
+        names = ["angry", "contempt", "happy"]
+        with self.assertRaises(ValueError):
+            map_classes(names, FakeDetector.names)
+        self.assertEqual(map_classes(names, FakeDetector.names, skip_unknown=True), {0: 4, 2: 0})
+        self.assertEqual(unknown_classes(names, FakeDetector.names), ["contempt"])
+
+    def test_whole_image_scoring(self):
+        faces, extra = score_whole_image(4, [det((0, 0, 5, 5), 6, 0.3), det((0, 0, 9, 9), 4, 0.9)])
+        self.assertTrue(faces[0].correct)
+        self.assertEqual((faces[0].confidence, extra), (0.9, []))
+        self.assertIsNone(score_whole_image(4, [])[0][0].predicted_id)
+
+    def test_evaluate_on_a_folder_dataset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self._make(Path(folder))
+            dataset = load_dataset(folder)
+            detector = FakeDetector()
+            class_map = map_classes(dataset.names, detector.names, skip_unknown=True)
+            result = evaluate(detector, dataset.splits["test"], class_map, image_labels=dataset.image_labels)
+            self.assertEqual(len(result.records), 5)  # the contempt image is left out
+            self.assertEqual(result.total_faces, 5)
+            self.assertEqual(int(result.correct.sum()), 3)
+            self.assertEqual((result.missed, result.wrong_emotion, result.extra_detections), (1, 1, 0))
+            self.assertAlmostEqual(result.class_accuracy[4], 2 / 3)  # anger
+            self.assertAlmostEqual(result.class_accuracy[0], 1 / 2)  # Happy
+            self.assertTrue(result.settings["labels"].startswith("one emotion per image"))
+            saved = save_report(result, Path(folder) / "report")
+            summary = load_summary(saved)  # the folder is enough
+            self.assertEqual(summary["faces"], 5)
+            self.assertEqual(len(summary["per_emotion"]), 8)
+            self.assertNotIn("NaN", (saved / "summary.json").read_text())
+
+
+class TwoTestSetsTests(unittest.TestCase):
+    def summary(self, counts: dict[str, tuple[int, int]]) -> dict:
+        rows = [{"emotion": name, "faces": faces, "correct": correct} for name, (correct, faces) in counts.items()]
+        total_correct, total = sum(c for c, _ in counts.values()), sum(f for _, f in counts.values())
+        rows.append({"emotion": "All faces", "faces": total, "correct": total_correct})
+        return {"overall_accuracy": total_correct / total, "faces": total, "per_emotion": rows}
+
+    def test_difference_interval(self):
+        difference, low, high = difference_interval(80, 100, 60, 100)
+        self.assertAlmostEqual(difference, -0.2)
+        self.assertLess(low, -0.2)
+        self.assertLess(high, 0)  # 80% and 60% of 100 faces each really differ
+        self.assertGreater(high, -0.2)
+        same = difference_interval(50, 100, 50, 100)
+        self.assertAlmostEqual(same[0], 0.0)
+        self.assertLess(same[1], 0)
+        self.assertGreater(same[2], 0)
+        self.assertTrue(all(math.isnan(v) for v in difference_interval(1, 2, 0, 0)))
+
+    def test_emotions_are_paired_by_name(self):
+        first = self.summary({"Happy": (80, 100), "anger": (60, 100), "fear": (10, 20)})
+        second = self.summary({"angry": (30, 100), "happy": (70, 100)})  # other spelling, other order, no fear
+        rows = compare_summaries(first, second)
+        self.assertEqual([row["emotion"] for row in rows], ["Happy", "anger", "All faces"])
+        self.assertAlmostEqual(rows[0]["difference"], -0.10)
+        self.assertAlmostEqual(rows[1]["difference"], -0.30)
+        self.assertEqual((rows[2]["first_faces"], rows[2]["second_faces"]), (220, 200))
+
+    def test_old_reports_without_per_emotion_numbers_still_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "summary.json").write_text('{"overall_accuracy": 0.5, "faces": 4}')
+            with self.assertRaises(ValueError):
+                load_summary(root / "summary.json")
+            (root / "per_emotion.csv").write_text("emotion,faces,correct,accuracy\nHappy,4,2,0.5\nAll faces,4,2,0.5\n")
+            summary = load_summary(root / "summary.json")
+            self.assertEqual(summary["per_emotion"][0]["correct"], 2)
+            (root / "other.json").write_text('{"hello": 1}')
+            with self.assertRaises(ValueError):
+                load_summary(root / "other.json")
+
+    def test_comparison_file(self):
+        first = {**self.summary({"Happy": (80, 100)}), "dataset": "/data/a", "split": "test"}
+        second = {**self.summary({"Happy": (60, 100)}), "dataset": "/data/b", "split": "test"}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "comparison.csv"
+            save_test_set_comparison(compare_summaries(first, second), first, second, path)
+            text = path.read_text()
+            self.assertIn("# second: Independent test set, /data/b", text)
+            self.assertIn("Happy,100,80,0.8,", text)

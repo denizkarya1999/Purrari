@@ -7,6 +7,11 @@ wrong emotion are both errors.
 
 The matching follows the Ultralytics confusion matrix step by step, so the
 numbers here can be compared directly with `model.val()` in the notebook.
+
+Two kinds of test set are understood: YOLO format (boxes in .txt files) and one
+folder per emotion (the usual layout of emotion datasets, where every picture is
+one face and has no box). The second kind is what an independent test set will
+most likely look like.
 """
 
 from __future__ import annotations
@@ -29,15 +34,26 @@ from .detector import Detection, EmotionDetector, box_iou
 from .theme import emotion_key
 
 # ----------------------------------------------------------------------------
-# Dataset loading (YOLO format: one .txt label file per image)
+# Dataset loading
 # ----------------------------------------------------------------------------
+
+# What the two test sets are to the model. The texts appear in the window and in reports.
+ROLE_TEST_SPLIT = "Test split of the training data"
+ROLE_INDEPENDENT = "Independent test set"
+ROLES = (ROLE_TEST_SPLIT, ROLE_INDEPENDENT)
 
 
 @dataclass
 class Dataset:
     root: Path
     splits: dict[str, list[Path]]  # split name -> image files
-    names: list[str] | None = None  # class names from data.yaml (None when unknown)
+    names: list[str] | None = None  # class names from data.yaml or the folder names (None when unknown)
+    # Only for "one folder per emotion" datasets: image -> index into `names`.
+    image_labels: dict[Path, int] | None = None
+
+    @property
+    def kind(self) -> str:
+        return "one folder per emotion" if self.image_labels is not None else "YOLO boxes"
 
 
 def _list_images(folder: Path) -> list[Path]:
@@ -53,12 +69,50 @@ def _find_split_folder(base: Path, entry: str) -> Path | None:
     return None
 
 
+def _class_folders(folder: Path) -> dict[str, list[Path]]:
+    """Sub-folders that hold images, by name: the classes of a folder-per-emotion dataset."""
+    if not folder.is_dir():
+        return {}
+    found = {}
+    for child in sorted(folder.iterdir()):
+        if child.is_dir() and child.name not in ("images", "labels"):
+            images = _list_images(child)
+            if images:
+                found[child.name] = images
+    return found
+
+
+def _load_class_folders(root: Path) -> Dataset | None:
+    """A dataset with one folder per emotion, optionally inside test/ valid/ train/ folders."""
+    per_split: dict[str, dict[str, list[Path]]] = {}
+    for split in ("test", "valid", "val", "validation", "train"):
+        classes = _class_folders(root / split)
+        if len(classes) >= 2:
+            per_split["valid" if split in ("val", "validation") else split] = classes
+    if not per_split:
+        classes = _class_folders(root)
+        if len(classes) < 2 or classes.keys() & {"test", "valid", "val", "train"}:
+            return None
+        per_split[root.name] = classes
+    names = sorted({name for classes in per_split.values() for name in classes})
+    splits, labels = {}, {}
+    for split, classes in per_split.items():
+        splits[split] = [image for name in sorted(classes) for image in classes[name]]
+        for name, images in classes.items():
+            labels.update({image: names.index(name) for image in images})
+    return Dataset(root=root, splits=splits, names=names, image_labels=labels)
+
+
 def load_dataset(path: str | Path) -> Dataset:
     """Open a dataset from its data.yaml file or from a folder.
 
-    Accepted folders: one with `test/`, `valid/` or `train/` inside (each holding
-    `images/` and `labels/`), one with `images/` and `labels/`, or a plain folder
-    of images with their .txt files next to them.
+    Accepted folders, YOLO format: one with `test/`, `valid/` or `train/` inside
+    (each holding `images/` and `labels/`), one with `images/` and `labels/`, or a
+    plain folder of images with their .txt files next to them.
+
+    Accepted folders, one folder per emotion: `happy/`, `sad/`, ... directly
+    inside, or inside `test/`, `valid/`, `train/`. Every image is then one face
+    whose emotion is the name of its folder.
     """
     path = Path(path).expanduser()
     if not path.exists():
@@ -90,6 +144,10 @@ def load_dataset(path: str | Path) -> Dataset:
         yaml_file = root / "data.yaml"
         if yaml_file.is_file():
             return load_dataset(yaml_file)
+        if not any((root / split / "images").is_dir() for split in ("test", "valid", "val", "train")):
+            by_folder = _load_class_folders(root)
+            if by_folder is not None:
+                return by_folder
         for split in ("test", "valid", "val", "train"):
             folder = root / split / "images"
             if folder.is_dir() and _list_images(folder):
@@ -134,22 +192,27 @@ def read_labels(image: Path, width: int, height: int) -> list[tuple[int, tuple[f
     return faces
 
 
-def map_classes(dataset_names: list[str] | None, model_names: dict[int, str]) -> dict[int, int]:
+def unknown_classes(dataset_names: list[str] | None, model_names: dict[int, str]) -> list[str]:
+    """Dataset classes that the model has no class for (for example 'contempt')."""
+    known = {emotion_key(name) for name in model_names.values()}
+    return [name for name in dataset_names or [] if emotion_key(name) not in known]
+
+
+def map_classes(dataset_names: list[str] | None, model_names: dict[int, str], skip_unknown: bool = False) -> dict[int, int]:
     """Translate dataset class ids to model class ids by comparing the names.
 
     'Angry' in a dataset and 'anger' in the model are the same emotion. Without
-    dataset names the ids are assumed to be the same as the model's.
+    dataset names the ids are assumed to be the same as the model's. A class the
+    model does not know is an error, unless `skip_unknown` is set: then its faces
+    are simply left out (and the caller should say so).
     """
     if not dataset_names:
         return {i: i for i in model_names}
     model_ids = {emotion_key(name): class_id for class_id, name in model_names.items()}
-    mapping, missing = {}, []
-    for dataset_id, name in enumerate(dataset_names):
-        if emotion_key(name) in model_ids:
-            mapping[dataset_id] = model_ids[emotion_key(name)]
-        else:
-            missing.append(name)
-    if missing:
+    mapping = {dataset_id: model_ids[emotion_key(name)] for dataset_id, name in enumerate(dataset_names)
+               if emotion_key(name) in model_ids}
+    missing = unknown_classes(dataset_names, model_names)
+    if missing and not (skip_unknown and len(mapping) >= 2):
         raise ValueError(
             "The dataset has classes the model does not know: "
             + ", ".join(missing)
@@ -221,6 +284,19 @@ def score_image(
     return faces, extra
 
 
+def score_whole_image(true_id: int, detections: list[Detection]) -> tuple[list["FaceOutcome"], list[Detection]]:
+    """Score an image that is one face with one emotion and no labeled box.
+
+    The detection with the highest confidence gives the predicted emotion. No
+    detection means the face was missed. There is no box to compare with, so
+    further detections cannot be judged and are not counted.
+    """
+    if not detections:
+        return [FaceOutcome(true_id, None)], []
+    best = max(detections, key=lambda d: d.confidence)
+    return [FaceOutcome(true_id, best.class_id, best.confidence, float("nan"))], []
+
+
 def add_to_matrix(matrix: np.ndarray, faces: list["FaceOutcome"], extra: list[Detection]) -> None:
     """Count one image in the confusion matrix (rows = predicted, columns = true).
 
@@ -256,6 +332,24 @@ def wilson_interval(correct: int, total: int, z: float = 1.96) -> tuple[float, f
     return (max(0.0, centre - half_width), min(1.0, centre + half_width))
 
 
+def difference_interval(correct_a: int, total_a: int, correct_b: int, total_b: int) -> tuple[float, float, float]:
+    """Accuracy of B minus accuracy of A, with a 95% interval (Newcombe's method).
+
+    Used to compare two test sets. The interval is built from the two Wilson
+    intervals. If it does not include 0, the two accuracies really differ.
+    Returns (difference, low, high), all NaN when one side has no faces.
+    """
+    if total_a == 0 or total_b == 0:
+        return (float("nan"),) * 3
+    p_a, p_b = correct_a / total_a, correct_b / total_b
+    low_a, high_a = wilson_interval(correct_a, total_a)
+    low_b, high_b = wilson_interval(correct_b, total_b)
+    difference = p_b - p_a
+    low = difference - math.sqrt((p_b - low_b) ** 2 + (high_a - p_a) ** 2)
+    high = difference + math.sqrt((high_b - p_b) ** 2 + (p_a - low_a) ** 2)
+    return difference, low, high
+
+
 def _safe_divide(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.where(b > 0, a / np.maximum(b, 1e-12), np.nan)
@@ -288,6 +382,12 @@ class ImageRecord:
     detections: list[Detection]
     extra: list[Detection]  # detections that match no labeled face
     latency_ms: float
+    in_class_folder: bool = False  # the dataset has one folder per emotion
+
+    @property
+    def name(self) -> str:
+        """File name for lists and reports. Folder datasets repeat file names, so the folder is added."""
+        return f"{self.path.parent.name}/{self.path.name}" if self.in_class_folder else self.path.name
 
     @property
     def has_error(self) -> bool:
@@ -428,6 +528,9 @@ class EvaluationResult:
             "majority_baseline": self.majority_baseline,
             "chance_baseline": self.chance_baseline,
             "latency": self.latency_summary(),
+            # NaN (an emotion without faces) is written as null so that any JSON reader accepts the file
+            "per_emotion": [{k: (None if isinstance(v, float) and v != v else v) for k, v in row.items()}
+                            for row in self.class_rows()],
         }
 
 
@@ -445,8 +548,13 @@ def evaluate(
     on_progress: Callable[[int, int], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
     settings: dict | None = None,
+    image_labels: dict[Path, int] | None = None,
 ) -> EvaluationResult:
-    """Run the model on every image and compare its detections with the labels."""
+    """Run the model on every image and compare its detections with the labels.
+
+    With `image_labels` (image -> dataset class id) the dataset has one emotion per
+    image and no boxes: the whole image is the face, see `score_whole_image`.
+    """
     n = detector.n_classes
     names = [detector.names[i] for i in range(n)]
     matrix = np.zeros((n + 1, n + 1), dtype=int)
@@ -461,16 +569,24 @@ def evaluate(
         if frame is None:
             continue
         height, width = frame.shape[:2]
-        labels = [(class_map[c], box) for c, box in read_labels(path, width, height) if c in class_map]
+        if image_labels is None:
+            labels = [(class_map[c], box) for c, box in read_labels(path, width, height) if c in class_map]
+        elif image_labels.get(path) in class_map:
+            labels = [(class_map[image_labels[path]], (0.0, 0.0, float(width), float(height)))]
+        else:
+            continue  # an emotion the model does not know: left out
 
         # Raw model output above the threshold, exactly what the notebook's val() scored.
         result = detector.predict(frame, confidence=confidence, one_box_per_face=False)
         detections = [d for d in result.detections if d.confidence > confidence]
 
-        faces, extra = score_image(labels, detections, iou_threshold)
+        if image_labels is None:
+            faces, extra = score_image(labels, detections, iou_threshold)
+        else:
+            faces, extra = score_whole_image(labels[0][0], detections)
         add_to_matrix(matrix, faces, extra)
 
-        records.append(ImageRecord(path, faces, labels, detections, extra, result.total_ms))
+        records.append(ImageRecord(path, faces, labels, detections, extra, result.total_ms, image_labels is not None))
         if on_progress:
             on_progress(index + 1, len(images))
 
@@ -478,6 +594,7 @@ def evaluate(
     info.update(
         {
             "model": detector.path.name,
+            "labels": "one emotion per image (folder name)" if image_labels is not None else "boxes (YOLO format)",
             "confidence_threshold": confidence,
             "match_iou": iou_threshold,
             "evaluated_at": datetime.now().isoformat(timespec="seconds"),
@@ -521,17 +638,92 @@ def save_report(result: EvaluationResult, folder: Path) -> Path:
                 outcome = "correct" if face.correct else ("missed" if face.predicted_id is None else "wrong emotion")
                 writer.writerow(
                     [
-                        record.path.name,
+                        record.name,
                         result.names[face.true_id],
                         predicted,
                         f"{face.confidence:.4f}" if predicted else "",
-                        f"{face.iou:.4f}" if predicted else "",
+                        f"{face.iou:.4f}" if predicted and face.iou == face.iou else "",
                         outcome,
                         f"{record.latency_ms:.2f}",
                     ]
                 )
             for det in record.extra:
                 writer.writerow(
-                    [record.path.name, "", det.label, f"{det.confidence:.4f}", "", "extra detection", f"{record.latency_ms:.2f}"]
+                    [record.name, "", det.label, f"{det.confidence:.4f}", "", "extra detection", f"{record.latency_ms:.2f}"]
                 )
     return folder
+
+
+# ----------------------------------------------------------------------------
+# Comparing two test sets (the training data's test split and an independent set)
+# ----------------------------------------------------------------------------
+
+
+def load_summary(path: str | Path) -> dict:
+    """Read the summary.json of a saved report (or the report folder that holds it).
+
+    Reports saved by older versions keep the per-emotion numbers only in
+    per_emotion.csv next to it; those are read as well.
+    """
+    path = Path(path).expanduser()
+    if path.is_dir():
+        path = path / "summary.json"
+    summary = json.loads(path.read_text())
+    if not isinstance(summary, dict) or "overall_accuracy" not in summary:
+        raise ValueError(f"{path.name} is not the summary of an evaluation report.")
+    if "per_emotion" not in summary:
+        table = path.with_name("per_emotion.csv")
+        if not table.is_file():
+            raise ValueError(f"{path.name} has no per-emotion numbers and there is no per_emotion.csv next to it.")
+        with open(table, newline="") as file:
+            summary["per_emotion"] = [
+                {**row, "faces": int(row["faces"]), "correct": int(row["correct"])} for row in csv.DictReader(file)]
+    return summary
+
+
+def compare_summaries(first: dict, second: dict) -> list[dict]:
+    """Per emotion: accuracy on the first and on the second test set, and the difference.
+
+    Emotions are paired by name. The last row is all faces together. Every count
+    comes from the summaries, so a saved report can stand in for a fresh run.
+    """
+    def by_emotion(summary: dict) -> dict[str, dict]:
+        return {emotion_key(row["emotion"]): row for row in summary["per_emotion"]}
+
+    one, two = by_emotion(first), by_emotion(second)
+    rows = []
+    for key, row in one.items():
+        other = two.get(key)
+        if other is None:
+            continue
+        a_correct, a_faces = int(row["correct"]), int(row["faces"])
+        b_correct, b_faces = int(other["correct"]), int(other["faces"])
+        difference, low, high = difference_interval(a_correct, a_faces, b_correct, b_faces)
+        rows.append({
+            "emotion": row["emotion"],
+            "first_faces": a_faces, "first_correct": a_correct,
+            "first_accuracy": a_correct / a_faces if a_faces else float("nan"),
+            "first_ci": wilson_interval(a_correct, a_faces),
+            "second_faces": b_faces, "second_correct": b_correct,
+            "second_accuracy": b_correct / b_faces if b_faces else float("nan"),
+            "second_ci": wilson_interval(b_correct, b_faces),
+            "difference": difference, "difference_low": low, "difference_high": high,
+        })
+    return rows
+
+
+def save_test_set_comparison(rows: list[dict], first: dict, second: dict, path: Path) -> None:
+    """Write the comparison of the two test sets as one CSV file."""
+    with open(path, "w", newline="") as file:
+        file.write(f"# first: {first.get('role', ROLE_TEST_SPLIT)}, {first.get('dataset', '')}, split {first.get('split', '')}\n")
+        file.write(f"# second: {second.get('role', ROLE_INDEPENDENT)}, {second.get('dataset', '')}, split {second.get('split', '')}\n")
+        file.write("# difference = second minus first; 95% interval by Newcombe's method\n")
+        writer = csv.writer(file)
+        writer.writerow(["emotion", "first_faces", "first_correct", "first_accuracy", "first_ci_low", "first_ci_high",
+                         "second_faces", "second_correct", "second_accuracy", "second_ci_low", "second_ci_high",
+                         "difference", "difference_ci_low", "difference_ci_high"])
+        for row in rows:
+            values = [row["first_faces"], row["first_correct"], row["first_accuracy"], *row["first_ci"],
+                      row["second_faces"], row["second_correct"], row["second_accuracy"], *row["second_ci"],
+                      row["difference"], row["difference_low"], row["difference_high"]]
+            writer.writerow([row["emotion"]] + [round(v, 4) if isinstance(v, float) else v for v in values])

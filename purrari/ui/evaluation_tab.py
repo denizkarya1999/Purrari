@@ -12,9 +12,23 @@ import cv2
 from matplotlib.figure import Figure
 
 from .. import charts, config, drawing, theme
-from ..evaluation import Dataset, EvaluationResult, evaluate, load_dataset, map_classes, save_report
+from ..evaluation import (
+    ROLE_INDEPENDENT,
+    ROLE_TEST_SPLIT,
+    ROLES,
+    Dataset,
+    EvaluationResult,
+    compare_summaries,
+    evaluate,
+    load_dataset,
+    load_summary,
+    map_classes,
+    save_report,
+    save_test_set_comparison,
+    unknown_classes,
+)
 from ..theme import px
-from .widgets import Card, ImageView, StatTile, figure_canvas
+from .widgets import Card, ImageView, StatTile, figure_canvas, reading_text, set_text
 
 
 class EvaluationTab(ttk.Frame):
@@ -32,6 +46,8 @@ class EvaluationTab(ttk.Frame):
         self.confidence = tk.DoubleVar(value=config.DEFAULT_CONFIDENCE)
         self.match_iou = tk.DoubleVar(value=config.DEFAULT_MATCH_IOU)
         self.error_filter = tk.StringVar(value="All errors")
+        self.role = tk.StringVar(value=ROLE_TEST_SPLIT)  # what the chosen test set is to the model
+        self.summaries: dict[str, dict] = {}  # role -> summary of the last run (or of a loaded report)
         self._build()
 
     # ------------------------------------------------------------------ layout
@@ -50,6 +66,10 @@ class EvaluationTab(ttk.Frame):
         entry.bind("<Return>", lambda _e: self.open_dataset(self.dataset_path.get()))
         ttk.Button(row, text="Open data.yaml…", command=self.browse_yaml).pack(side="left")
         ttk.Button(row, text="Open folder…", command=self.browse_folder).pack(side="left", padx=(px(6), 0))
+        ttk.Label(row, text="This is the", style="Card.TLabel").pack(side="left", padx=(px(16), px(6)))
+        ttk.Combobox(row, textvariable=self.role, values=[role.lower() for role in ROLES], state="readonly",
+                     width=27).pack(side="left")
+        self.role.set(ROLE_TEST_SPLIT.lower())
 
         row = ttk.Frame(setup.body, style="Card.TFrame")
         row.pack(fill="x", pady=(px(10), 0))
@@ -70,7 +90,7 @@ class EvaluationTab(ttk.Frame):
         self.progress.pack(side="left", padx=(px(16), 0))
         self.progress_label = ttk.Label(
             row, style="CardMuted.TLabel",
-            text="Choose a test set in YOLO format: images with one .txt label file each.")
+            text="Choose a test set: YOLO format, or one folder per emotion.")
         self.progress_label.pack(side="left", padx=(px(10), 0))
 
         # --- headline numbers ---
@@ -143,13 +163,48 @@ class EvaluationTab(ttk.Frame):
                                                       "and what the model found (colored).", on_resize=self._show_error)
         self.error_view.grid(row=1, column=1, sticky="nsew", padx=(px(12), 0))
 
+        # --- the test split of the training data next to an independent test set ---
+        both_page = ttk.Frame(book, style="Card.TFrame", padding=px(12))
+        book.add(both_page, text="Both test sets")
+        both_page.columnconfigure(0, weight=1, uniform="both")
+        both_page.columnconfigure(1, weight=1, uniform="both")
+        both_page.rowconfigure(1, weight=1)
+        self.set_labels = {}
+        for column, role in enumerate(ROLES):
+            block = ttk.Frame(both_page, style="Card.TFrame")
+            block.grid(row=0, column=column, sticky="ew", padx=(0, px(12)) if column == 0 else (px(12), 0))
+            ttk.Button(block, text="Load saved report…", command=lambda r=role: self.load_report(r)).pack(side="right")
+            ttk.Label(block, text=role, style="CardHeading.TLabel").pack(anchor="w")
+            label = ttk.Label(block, text="Not evaluated yet.", style="CardMuted.TLabel", justify="left")
+            label.pack(anchor="w")
+            self.set_labels[role] = label
+        self.both_figure, self.both_canvas = figure_canvas(both_page)
+        self.both_canvas.get_tk_widget().grid(row=1, column=0, sticky="nsew", pady=(px(10), 0))
+        side = ttk.Frame(both_page, style="Card.TFrame")
+        side.grid(row=1, column=1, sticky="nsew", padx=(px(12), 0), pady=(px(10), 0))
+        columns = [("emotion", "Emotion", 96), ("first", "Test split", 132), ("second", "Independent", 132),
+                   ("difference", "Difference", 96), ("interval", "95% interval", 128)]
+        self.both_table = ttk.Treeview(side, columns=[c for c, _, _ in columns], show="headings", height=8,
+                                       selectmode="none")
+        for key, title, width in columns:
+            anchor = "w" if key == "emotion" else "e"
+            self.both_table.heading(key, text=title, anchor=anchor)
+            self.both_table.column(key, width=px(width), minwidth=px(40), anchor=anchor, stretch=key == "emotion")
+        self.both_table.pack(fill="x")
+        self.both_note = ttk.Label(
+            side, style="CardMuted.TLabel", justify="left", wraplength=px(600),
+            text="Difference: accuracy on the independent set minus accuracy on the test split, in percentage "
+                 "points, with a 95% interval (Newcombe's method). An interval that does not include 0 means the "
+                 "two accuracies really differ. Faces per set are in brackets.")
+        self.both_note.pack(anchor="w", pady=(px(8), 0))
+        side.bind("<Configure>", lambda e: self.both_note.configure(wraplength=max(px(200), e.width - px(8))))
+
         setting_page = ttk.Frame(book, style="Card.TFrame", padding=px(12))
         book.add(setting_page, text="Experimental setting")
-        self.setting_text = tk.Text(setting_page, wrap="word", relief="flat", background=theme.CARD, foreground=theme.INK,
-                                    font=theme.FONTS["body"], height=10, padx=px(4), pady=px(4), spacing1=px(2), spacing3=px(4))
-        self.setting_text.pack(fill="both", expand=True)
+        self.setting_text = reading_text(setting_page)
         self._write_setting()
         self._draw_charts()
+        self._show_both()
 
     # ---------------------------------------------------------------- dataset
     def browse_yaml(self) -> None:
@@ -174,8 +229,12 @@ class EvaluationTab(ttk.Frame):
         self.split_box.configure(values=splits)
         self.split.set("test" if "test" in splits else splits[0])
         counts = ", ".join(f"{name}: {len(images):,} images" for name, images in self.dataset.splits.items())
-        self.progress_label.configure(text=f"Ready. {counts}.")
+        kind = "One folder per emotion. " if self.dataset.image_labels is not None else ""
+        self.progress_label.configure(text=f"Ready. {kind}{counts}.")
         return True
+
+    def current_role(self) -> str:
+        return next(role for role in ROLES if role.lower() == self.role.get())
 
     # -------------------------------------------------------------------- run
     def toggle_run(self) -> None:
@@ -195,12 +254,15 @@ class EvaluationTab(ttk.Frame):
                 messagebox.showinfo(config.APP_NAME, "Choose a test set first.")
             return
         try:
-            class_map = map_classes(self.dataset.names, detector.names)
+            # Classes the model does not know (for example "contempt") are left out and named in the report.
+            class_map = map_classes(self.dataset.names, detector.names, skip_unknown=True)
             confidence, match_iou = float(self.confidence.get()), float(self.match_iou.get())
         except (ValueError, tk.TclError) as error:
             messagebox.showerror(config.APP_NAME, str(error))
             return
+        skipped = unknown_classes(self.dataset.names, detector.names)
         images = self.dataset.splits[self.split.get()]
+        image_labels = self.dataset.image_labels
         self.app.pause_camera()  # the camera would share the GPU and distort the timing
 
         self.running = True
@@ -210,8 +272,10 @@ class EvaluationTab(ttk.Frame):
         self.save_button.configure(state="disabled")
         self.progress.configure(maximum=len(images), value=0)
         settings = {
+            "role": self.current_role(),
             "dataset": str(self.dataset.root),
             "split": self.split.get(),
+            "skipped_classes": skipped,
             "device": self.app.device_name,
             "software": self.app.versions,
         }
@@ -223,7 +287,7 @@ class EvaluationTab(ttk.Frame):
         def work():
             try:
                 result = evaluate(detector, images, class_map, confidence, match_iou, progress,
-                                  self.stop_event.is_set, settings)
+                                  self.stop_event.is_set, settings, image_labels)
                 self.app.on_ui(lambda: self._finished(result))
             except Exception as error:  # show the problem instead of failing silently
                 self.app.on_ui(lambda e=error: self._failed(e))
@@ -248,6 +312,8 @@ class EvaluationTab(ttk.Frame):
         self.progress_label.configure(
             text=f"Done{stopped}: {len(result.records):,} images in {result.settings['elapsed_seconds']:.1f} s.")
         self.save_button.configure(state="normal" if result.total_faces else "disabled")
+        if result.total_faces and not self.stop_event.is_set():  # a run that was stopped early is not kept
+            self.summaries[result.settings["role"]] = {**result.summary(), "from": "this session"}
         self.app.set_status(f"Evaluation finished: {result.overall_accuracy:.1%} of {result.total_faces:,} faces correct."
                             if result.total_faces else "Evaluation finished: no labeled faces found.")
         self._show_result()
@@ -291,6 +357,59 @@ class EvaluationTab(ttk.Frame):
         self._fill_errors()
         self._write_setting()
         self._draw_charts()
+        self._show_both()
+
+    # ----------------------------------------------------------- both test sets
+    def load_report(self, role: str) -> None:
+        """Use a report saved earlier for one of the two test sets, instead of running it again."""
+        start = config.OUTPUTS_DIR if config.OUTPUTS_DIR.is_dir() else config.ROOT
+        path = filedialog.askopenfilename(parent=self, title=f"Choose the summary.json of the report: {role.lower()}",
+                                          initialdir=start, filetypes=[("Report summary", "summary.json *.json")])
+        if path:
+            self.use_report(role, path)
+
+    def use_report(self, role: str, path: str) -> bool:
+        try:
+            summary = load_summary(path)
+        except (OSError, ValueError, KeyError) as error:
+            messagebox.showerror(config.APP_NAME, f"Could not read this report.\n\n{error}")
+            return False
+        saved_as = summary.get("role")
+        if saved_as in ROLES and saved_as != role and not messagebox.askyesno(
+                config.APP_NAME, f"This report was saved as “{saved_as.lower()}”.\n\nUse it as the "
+                                 f"{role.lower()} anyway?", parent=self):
+            return False
+        self.summaries[role] = {**summary, "from": f"saved report {Path(path).resolve().parent.name}"}
+        self._show_both()
+        return True
+
+    def comparison_rows(self) -> list[dict]:
+        if all(role in self.summaries for role in ROLES):
+            return compare_summaries(self.summaries[ROLE_TEST_SPLIT], self.summaries[ROLE_INDEPENDENT])
+        return []
+
+    def _show_both(self) -> None:
+        for role in ROLES:
+            summary = self.summaries.get(role)
+            if summary is None:
+                self.set_labels[role].configure(text="Not evaluated yet.")
+                continue
+            self.set_labels[role].configure(
+                text=f"{Path(str(summary.get('dataset', ''))).name}, split “{summary.get('split', '')}”: "
+                     f"{_percent(summary['overall_accuracy'])} of {summary['faces']:,} faces\n"
+                     f"Model {summary.get('model', '?')}, from {summary.get('from', 'a report')}")
+        rows = self.comparison_rows()
+        self.both_table.delete(*self.both_table.get_children())
+        for row in rows:
+            self.both_table.insert("", "end", values=(
+                theme.display_name(row["emotion"]),
+                f"{_percent(row['first_accuracy'])}  ({row['first_faces']:,})",
+                f"{_percent(row['second_accuracy'])}  ({row['second_faces']:,})",
+                "–" if row["difference"] != row["difference"] else f"{row['difference'] * 100:+.1f} points",
+                "–" if row["difference"] != row["difference"]
+                else f"{row['difference_low'] * 100:+.1f} to {row['difference_high'] * 100:+.1f}"))
+        charts.draw_test_sets(self.both_figure, rows, "Test split", "Independent set")
+        self.both_canvas.draw_idle()
 
     def _draw_charts(self) -> None:
         charts.draw_confusion_matrix(self.matrix_figure, self.result)
@@ -333,7 +452,7 @@ class EvaluationTab(ttk.Frame):
                 said += [f"extra {theme.display_name(det.label)}" for det in record.extra]
             key = str(len(self.error_records))
             self.error_records[key] = record
-            self.error_list.insert("", "end", iid=key, text=record.path.name, values=(true_text, ", ".join(said)))
+            self.error_list.insert("", "end", iid=key, text=record.name, values=(true_text, ", ".join(said)))
 
     def _show_error(self) -> None:
         selection = self.error_list.selection()
@@ -350,10 +469,7 @@ class EvaluationTab(ttk.Frame):
 
     def _write_setting(self) -> None:
         """Plain-text description of how the numbers were produced, for the report."""
-        self.setting_text.configure(state="normal")
-        self.setting_text.delete("1.0", "end")
-        self.setting_text.insert("1.0", self.setting_description())
-        self.setting_text.configure(state="disabled")
+        set_text(self.setting_text, self.setting_description())
 
     def setting_description(self) -> str:
         result = self.result
@@ -368,15 +484,33 @@ class EvaluationTab(ttk.Frame):
             f"Model: {s.get('model')} on {s.get('device')}. {s.get('software', '')}",
             f"Test set: {s.get('dataset')}, split “{s.get('split')}”, {len(result.records):,} images, "
             f"{result.total_faces:,} labeled faces ({faces}).",
+            _role_sentence(s.get("role")),
             f"Run: {s.get('evaluated_at')}, {s.get('elapsed_seconds')} s in total.",
             "",
             f"Detections: the model's boxes with confidence above {s.get('confidence_threshold'):.2f}, "
             f"image size {config.IMAGE_SIZE} px, one image at a time.",
-            f"Matching: a detection belongs to a labeled face when their boxes overlap with IoU above "
-            f"{s.get('match_iou'):.2f}. Each detection keeps the face it overlaps most and each face keeps its best "
-            "detection, so one face gets at most one detection (the rule of the Ultralytics confusion matrix).",
-            "Correct: the face has a matching detection with the right emotion. A face without a detection and a face "
-            "with the wrong emotion are both errors.",
+        ]
+        if str(s.get("labels", "")).startswith("one emotion"):
+            lines += [
+                "Labels: one emotion per image, taken from the name of its folder. The images have no labeled boxes, "
+                "so the whole image counts as the face.",
+                "Matching: the detection with the highest confidence gives the predicted emotion. Further detections "
+                "in the same image cannot be judged without a box and are not counted.",
+                "Correct: that detection has the right emotion. An image without any detection and an image with the "
+                "wrong emotion are both errors.",
+            ]
+        else:
+            lines += [
+                f"Matching: a detection belongs to a labeled face when their boxes overlap with IoU above "
+                f"{s.get('match_iou'):.2f}. Each detection keeps the face it overlaps most and each face keeps its "
+                "best detection, so one face gets at most one detection (the rule of the Ultralytics confusion "
+                "matrix).",
+                "Correct: the face has a matching detection with the right emotion. A face without a detection and a "
+                "face with the wrong emotion are both errors.",
+            ]
+        if s.get("skipped_classes"):
+            lines.append(f"Left out: images of classes the model does not have ({', '.join(s['skipped_classes'])}).")
+        lines += [
             "",
             "Overall accuracy: correct faces divided by all labeled faces.",
             "Average per-emotion accuracy: the accuracy of each emotion, averaged, so every emotion counts the same.",
@@ -410,6 +544,13 @@ class EvaluationTab(ttk.Frame):
             figure = Figure(figsize=(7, 5.4), dpi=200, layout="constrained")
             draw(figure, self.result)
             figure.savefig(folder / name)
+        rows = self.comparison_rows()
+        if rows:  # both test sets are known: add their comparison to the report
+            save_test_set_comparison(rows, self.summaries[ROLE_TEST_SPLIT], self.summaries[ROLE_INDEPENDENT],
+                                     folder / "test_set_comparison.csv")
+            figure = Figure(figsize=(7, 5.4), dpi=200, layout="constrained")
+            charts.draw_test_sets(figure, rows, "Test split", "Independent set")
+            figure.savefig(folder / "test_set_comparison.png")
         self.app.set_status(f"Report saved to {folder}")
 
     def refresh_model(self) -> None:
@@ -420,8 +561,16 @@ class EvaluationTab(ttk.Frame):
         self.stop_event.set()
 
 
-def _percent(value: float) -> str:
-    return "–" if value != value else f"{value:.1%}"  # value != value is True only for NaN
+def _role_sentence(role: str | None) -> str:
+    if role == ROLE_INDEPENDENT:
+        return ("Role: independent test set, as chosen in the window. That means a dataset that was not used to "
+                "train or tune the model.")
+    return ("Role: test split of the training data, as chosen in the window. The images come from the same "
+            "collection as the training images but were held out from training.")
+
+
+def _percent(value: float | None) -> str:
+    return "–" if value is None or value != value else f"{value:.1%}"  # value != value is True only for NaN
 
 
 def _number(value: float) -> str:
