@@ -23,7 +23,8 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".webm")
 
 # A face is shown (and counted) only when the model is at least this confident.
-# 0.25 is the threshold the training notebook used when it measured test accuracy.
+# 0.25 is the threshold of the Ultralytics confusion matrix, which the training
+# notebook's test accuracy came from.
 DEFAULT_CONFIDENCE = 0.25
 
 # Weaker detections are still collected down to this floor. They are never drawn;
@@ -31,8 +32,8 @@ DEFAULT_CONFIDENCE = 0.25
 CANDIDATE_CONFIDENCE = 0.05
 
 # A detection belongs to a labeled face when their boxes overlap more than this.
-# 0.45 is what the Ultralytics confusion matrix uses, so the Evaluation tab
-# reproduces the numbers of the training notebook.
+# 0.45 is what the Ultralytics confusion matrix uses. The numbers still differ
+# from the notebook's model.val(), which scores other detections: see evaluation.py.
 DEFAULT_MATCH_IOU = 0.45
 
 # Boxes that overlap more than this are treated as the same face.

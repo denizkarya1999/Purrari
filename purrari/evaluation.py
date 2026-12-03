@@ -5,8 +5,15 @@ a labeled face counts as correct only when one detection matches it (their boxes
 overlap enough) and that detection has the right emotion. A missed face and a
 wrong emotion are both errors.
 
-The matching follows the Ultralytics confusion matrix step by step, so the
-numbers here can be compared directly with `model.val()` in the notebook.
+The matching follows the Ultralytics confusion matrix step by step: from the
+same detections it gives the same matrix. The detections are not the same as in
+`model.val()`, so the numbers differ from the notebook's:
+- `model.val()` pads the images (rect=True: 640 x 640 becomes 672 x 672); here
+  the model runs at 640, as `model.predict()` does.
+- `model.val()` lists a box once for every emotion above the threshold
+  (multi_label), so a face can get a second, weaker emotion that counts as an
+  extra detection and can take the face in the matching; here every box has one
+  emotion.
 
 Two kinds of test set are understood: YOLO format (boxes in .txt files) and one
 folder per emotion (the usual layout of emotion datasets, where every picture is
@@ -702,7 +709,8 @@ def evaluate(
         else:
             continue  # an emotion the model does not know: left out
 
-        # Raw model output above the threshold, exactly what the notebook's val() scored.
+        # The boxes of model.predict() above the threshold, one emotion per box, not merged per face.
+        # Not what model.val() scores: see the module docstring.
         result = detector.predict(frame, confidence=confidence, one_box_per_face=False)
         detections = [d for d in result.detections if d.confidence > confidence]
 
