@@ -339,6 +339,7 @@ class FolderDatasetTests(unittest.TestCase):
             self.assertAlmostEqual(result.class_accuracy[4], 2 / 3)  # anger
             self.assertAlmostEqual(result.class_accuracy[0], 1 / 2)  # Happy
             self.assertTrue(result.settings["labels"].startswith("one emotion per image"))
+            self.assertTrue(result.settings["one_box_per_face"])
             saved = save_report(result, Path(folder) / "report")
             summary = load_summary(saved)  # the folder is enough
             self.assertEqual(summary["faces"], 5)

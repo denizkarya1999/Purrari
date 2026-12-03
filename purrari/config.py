@@ -23,8 +23,8 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".webm")
 
 # A face is shown (and counted) only when the model is at least this confident.
-# 0.25 is the threshold of the Ultralytics confusion matrix, which the training
-# notebook's test accuracy came from.
+# 0.25 is the threshold of the Ultralytics confusion matrix. On the validation
+# split, thresholds from 0.10 to 0.30 scored the same within noise, so it was kept.
 DEFAULT_CONFIDENCE = 0.25
 
 # Weaker detections are still collected down to this floor. They are never drawn;
@@ -36,7 +36,8 @@ CANDIDATE_CONFIDENCE = 0.05
 # from the notebook's model.val(), which scores other detections: see evaluation.py.
 DEFAULT_MATCH_IOU = 0.45
 
-# Boxes that overlap more than this are treated as the same face.
+# Boxes that overlap more than this are treated as the same face: only the most
+# confident one is shown, and only that one is scored in an evaluation.
 SAME_FACE_IOU = 0.5
 
 # Live view: average the emotion scores over this many seconds.
@@ -45,4 +46,6 @@ DEFAULT_SMOOTHING_SECONDS = 1.0
 # Coach tab: the recommended action is taken as done every this many seconds.
 DEFAULT_STEP_SECONDS = 3.0
 
-IMAGE_SIZE = 640  # the model was trained on 640 px images
+# The model was trained on 640 px images. Padding the input, as model.val() does,
+# gave no gain beyond noise on the validation split.
+IMAGE_SIZE = 640

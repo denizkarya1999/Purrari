@@ -12,8 +12,8 @@ same detections it gives the same matrix. The detections are not the same as in
   the model runs at 640, as `model.predict()` does.
 - `model.val()` lists a box once for every emotion above the threshold
   (multi_label), so a face can get a second, weaker emotion that counts as an
-  extra detection and can take the face in the matching; here every box has one
-  emotion.
+  extra detection and can take the face in the matching; here a face keeps one
+  box, the most confident one, as in the live view.
 
 Two kinds of test set are understood: YOLO format (boxes in .txt files) and one
 folder per emotion (the usual layout of emotion datasets, where every picture is
@@ -709,9 +709,9 @@ def evaluate(
         else:
             continue  # an emotion the model does not know: left out
 
-        # The boxes of model.predict() above the threshold, one emotion per box, not merged per face.
-        # Not what model.val() scores: see the module docstring.
-        result = detector.predict(frame, confidence=confidence, one_box_per_face=False)
+        # What the live view shows: the boxes above the threshold, one per face (the most confident
+        # of the boxes that overlap). Not what model.val() scores: see the module docstring.
+        result = detector.predict(frame, confidence=confidence, one_box_per_face=True)
         detections = [d for d in result.detections if d.confidence > confidence]
 
         if not labeled:
@@ -734,6 +734,9 @@ def evaluate(
             "labels": "one emotion per image (folder name)" if image_labels is not None else "boxes (YOLO format)",
             "confidence_threshold": confidence,
             "match_iou": iou_threshold,
+            "one_box_per_face": True,
+            "same_face_iou": config.SAME_FACE_IOU,
+            "image_size": config.IMAGE_SIZE,
             "evaluated_at": datetime.now().isoformat(timespec="seconds"),
             "elapsed_seconds": round(time.perf_counter() - started, 2),
         }

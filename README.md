@@ -132,7 +132,7 @@ The **Both test sets** page then shows the two side by side: accuracy per emotio
 
 ### How the numbers are computed
 
-- **Detections.** The model's boxes with confidence above the threshold (default 0.25), at image size 640, one image at a time, as `model.predict()` returns them: every box has one emotion.
+- **Detections.** The model's boxes with confidence above the threshold (default 0.25), at image size 640, one image at a time, as `model.predict()` returns them. Where boxes overlap on the same face (IoU of 0.5 or more), only the most confident one is kept, as in the live view.
 - **Matching.** A detection belongs to a labeled face when their boxes overlap with IoU above the threshold (default 0.45). Each detection keeps the face it overlaps most and each face keeps its best detection, so one face gets at most one detection. This is the rule of the Ultralytics confusion matrix; a unit test checks that Purrari produces the identical matrix from the same detections.
 - **Matching without boxes.** In a one-folder-per-emotion dataset there is no box to compare with. The whole image counts as the face, and the detection with the highest confidence gives the predicted emotion. An image without any detection is a missed face. Further detections in the same image cannot be judged and are not counted.
 - **Correct.** The face has a matching detection with the right emotion. A face that was not detected and a face with the wrong emotion are both errors.
@@ -148,13 +148,13 @@ The defaults (confidence 0.25, IoU 0.45) are the ones Ultralytics uses for the c
 **The numbers are not those of `model.val()`.** The matching rule is the same, but the detections are not:
 
 - **Image size.** With its default `rect=True`, `model.val()` pads the images: 640 × 640 becomes 672 × 672. Purrari runs the model at 640, as `model.predict()` does.
-- **A second emotion on one face.** `model.val()` lists a box once for every emotion that scores above the threshold, so a face can get a second, weaker emotion. That one counts as an extra detection, and it can take the face in the matching. In Purrari every box has one emotion.
+- **A second emotion on one face.** `model.val()` lists a box once for every emotion that scores above the threshold, so a face can get a second, weaker emotion. That one counts as an extra detection, and it can take the face in the matching. In Purrari a face keeps one box with one emotion.
 
 Measured on the test split of the training data (1,301 labeled faces, confidence 0.25, IoU 0.45, Ultralytics 8.4.56):
 
 | Run | Correct | Missed | Extra detections |
 |---|---|---|---|
-| Purrari | 760 | 24 | 180 |
+| Purrari | 772 | 24 | 3 |
 | `model.val()` | 769 | 15 | 337 |
 | `model.val(rect=False)`, no padding | 744 | 24 | 313 |
 
