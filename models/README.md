@@ -1,8 +1,6 @@
 # Model weights
 
-Put the trained YOLO26m emotion weights here: `yolo26m_emotion_best.pt` from
-[Purrari - Facial Emotion Recognition Model](https://huggingface.co/denizkaryaacikbas/Purrari-Facial-Emotion-Recognition-Model)
-on Hugging Face.
+Put the trained YOLO26m emotion weights here: `yolo26m_emotion_best.pt`.
 Purrari loads the weights it finds in this folder at start. When there are several
 files, one with "emotion" in its name is preferred.
 

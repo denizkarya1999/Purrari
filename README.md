@@ -65,11 +65,7 @@ python3 -m venv .venv
 
 ## Add the model
 
-The trained weights are on Hugging Face: [Purrari - Facial Emotion Recognition Model](https://huggingface.co/denizkaryaacikbas/Purrari-Facial-Emotion-Recognition-Model). Download `yolo26m_emotion_best.pt` from the model page into the `models/` folder, or use the Hugging Face command line (`pip install huggingface_hub`):
-
-```bash
-hf download denizkaryaacikbas/Purrari-Facial-Emotion-Recognition-Model yolo26m_emotion_best.pt --local-dir models
-```
+The trained weights, `yolo26m_emotion_best.pt`, are not stored in this repository. Put the file into the `models/` folder.
 
 Purrari loads the weights it finds in `models/` at start. You can also pick any file with **Load model…**.
 
