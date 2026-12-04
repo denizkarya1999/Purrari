@@ -656,7 +656,8 @@ class EvaluationTab(ttk.Frame):
             f"Run: {s.get('evaluated_at')}, {s.get('elapsed_seconds')} s in total.",
             "",
             f"Detections: the model's boxes with confidence above {s.get('confidence_threshold'):.2f}, "
-            f"image size {config.IMAGE_SIZE} px, one image at a time.",
+            f"image size {config.IMAGE_SIZE} px, one image at a time"
+            + (", one box per face (the most confident of the boxes that overlap)." if s.get("one_box_per_face") else "."),
         ]
         if str(s.get("labels", "")).startswith("one emotion"):
             lines += [
