@@ -1,5 +1,7 @@
 # PyTorch is installed together with Ultralytics.
-ultralytics>=8.4.56,<9
+# Ultralytics is pinned: the evaluation follows the confusion-matrix matching rule of
+# this version, and tests/test_evaluation.py fails with 8.4.233, which matches differently.
+ultralytics==8.4.56
 opencv-python>=4.10,<5
 Pillow>=10.4,<13
 matplotlib>=3.8,<4
