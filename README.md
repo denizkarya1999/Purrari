@@ -61,7 +61,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-`pip` installs PyTorch together with Ultralytics. An NVIDIA GPU is used when PyTorch can see one; otherwise the model runs on the CPU. You can force the CPU with the **Device** box in the window.
+`pip` installs PyTorch together with Ultralytics, which is pinned to version 8.4.56. An NVIDIA GPU is used when PyTorch can see one; otherwise the model runs on the CPU. You can force the CPU with the **Device** box in the window.
 
 On a Raspberry Pi or another 64-bit ARM computer, `pip` also installs ONNX Runtime, which runs the model there (see [Raspberry Pi](#raspberry-pi)).
 
@@ -149,7 +149,7 @@ The **Both test sets** page then shows the two side by side: accuracy per emotio
 ### How the numbers are computed
 
 - **Detections.** The model's boxes with confidence above the threshold (default 0.25), at image size 640, one image at a time, as `model.predict()` returns them. Where boxes overlap on the same face (IoU of 0.5 or more), only the most confident one is kept, as in the live view.
-- **Matching.** A detection belongs to a labeled face when their boxes overlap with IoU above the threshold (default 0.45). Each detection keeps the face it overlaps most and each face keeps its best detection, so one face gets at most one detection. This is the rule of the Ultralytics confusion matrix; a unit test checks that Purrari produces the identical matrix from the same detections.
+- **Matching.** A detection belongs to a labeled face when their boxes overlap with IoU above the threshold (default 0.45). Each detection keeps the face it overlaps most and each face keeps its best detection, so one face gets at most one detection. This is the rule of the Ultralytics confusion matrix; a unit test checks that Purrari produces the identical matrix from the same detections. The rule is that of Ultralytics 8.4.56, the version `requirements.txt` pins; with Ultralytics 8.4.233 the same test fails, because that version matches differently.
 - **Matching without boxes.** In a one-folder-per-emotion dataset there is no box to compare with. The whole image counts as the face, and the detection with the highest confidence gives the predicted emotion. An image without any detection is a missed face. Further detections in the same image cannot be judged and are not counted.
 - **Correct.** The face has a matching detection with the right emotion. A face that was not detected and a face with the wrong emotion are both errors.
 - **Overall accuracy.** Correct faces divided by all labeled faces.
