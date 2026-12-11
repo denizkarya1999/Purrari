@@ -49,3 +49,9 @@ DEFAULT_STEP_SECONDS = 3.0
 # The model was trained on 640 px images. Padding the input, as model.val() does,
 # gave no gain beyond noise on the validation split.
 IMAGE_SIZE = 640
+
+# On a 64-bit ARM computer without a GPU, such as a Raspberry Pi, ordinary .pt weights are
+# exported once to ONNX and run with ONNX Runtime, which is much faster there than PyTorch
+# (the README has the measurements). The export keeps the input shape free, so the model
+# sees the same pixels either way. Set this to False to stay with PyTorch.
+ARM_CPU_EXPORT = True

@@ -196,10 +196,14 @@ class PurrariApp(tk.Tk):
                 import torch
                 import ultralytics
 
-                detector = EmotionDetector(path, wanted)
+                detector = EmotionDetector(path, wanted, notify=lambda text: self.on_ui(lambda: self.set_status(text)))
                 detector.warm_up()
                 device = device_label(detector.device)
                 versions = f"Ultralytics {ultralytics.__version__}, PyTorch {torch.__version__.split('+')[0]}."
+                if detector.runtime == "ONNX Runtime":  # say what really ran the model, also in saved reports
+                    import onnxruntime
+
+                    versions = f"{versions[:-1]}, model run with ONNX Runtime {onnxruntime.__version__}."
                 self.on_ui(lambda: self._model_loaded(detector, device, versions))
             except Exception as error:  # a wrong or damaged file must not close the window
                 self.on_ui(lambda e=error: self._model_failed(path, e))
@@ -213,14 +217,15 @@ class PurrariApp(tk.Tk):
         names = [theme.display_name(detector.names[i]) for i in sorted(detector.names)]
         kind = "emotions" if theme.is_emotion_model(detector.names) else "classes"
         self.model_label.configure(text=detector.path.name)
-        self.model_note.configure(text=f"{len(names)} {kind}  ·  {device}")
+        runtime = "" if detector.runtime == "PyTorch" else f"  ·  {detector.runtime}"
+        self.model_note.configure(text=f"{len(names)} {kind}  ·  {device}{runtime}")
         if theme.is_emotion_model(detector.names):
             self.show_banner("")
         else:
             listed = ", ".join(names[:6]) + ("…" if len(names) > 6 else "")
             self.show_banner(f"This model does not detect emotions (its classes: {listed}). "
                              "Load the YOLO26m emotion weights to see emotion results.")
-        self.set_status(f"Model ready: {detector.path.name} on {device}. {versions}")
+        self.set_status(f"Model ready: {detector.path.name} on {device}. {versions} {detector.runtime_note}".strip())
         for page in self.pages:
             page.refresh_model()
 

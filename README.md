@@ -63,13 +63,15 @@ python3 -m venv .venv
 
 `pip` installs PyTorch together with Ultralytics. An NVIDIA GPU is used when PyTorch can see one; otherwise the model runs on the CPU. You can force the CPU with the **Device** box in the window.
 
+On a Raspberry Pi or another 64-bit ARM computer, `pip` also installs ONNX Runtime, which runs the model there (see [Raspberry Pi](#raspberry-pi)).
+
 ## Add the model
 
 The trained weights, `yolo26m_emotion_best.pt`, are not stored in this repository. Put the file into the `models/` folder.
 
 Purrari loads the weights it finds in `models/` at start. You can also pick any file with **Load model…**.
 
-Purrari accepts Ultralytics `.pt` weights and TorchScript exports. ONNX files can be chosen too, but that path is untested. If you load a model that is not an emotion model, the window says so and still shows that model's own classes.
+Purrari accepts Ultralytics `.pt` weights and TorchScript exports. ONNX files can be chosen too; the only ONNX path that has been run is the export Purrari makes itself on a Raspberry Pi. If you load a model that is not an emotion model, the window says so and still shows that model's own classes.
 
 > **Only load weights you trust.** A `.pt` file is a Python pickle and can run code when it is opened.
 
@@ -88,6 +90,24 @@ or
 `--camera` takes a camera number, a video file or a stream address. Both options can be left out.
 
 The window follows the desktop's display scale (it reads `Xft.dpi` on X11 and XWayland). If it comes out too small or too large, set the scale yourself, for example `PURRARI_SCALE=2 ./Run_Purrari.sh`.
+
+## Raspberry Pi
+
+On a 64-bit ARM computer without a GPU, PyTorch is slow for a model of this size. There Purrari exports the `.pt` weights to ONNX the first time they are loaded and runs the export with ONNX Runtime. The status bar and the line under the model's name say so, and a saved report names ONNX Runtime under `software`.
+
+Measured on a Raspberry Pi 5 (16 GB, four cores, no GPU) with `yolo26m_emotion_best.pt`, a 640×480 frame, Ultralytics 8.4.56, PyTorch 2.12.0 and ONNX Runtime 1.32.0:
+
+| | Time per frame (median of 6) |
+|---|---|
+| PyTorch | 2.83 s |
+| ONNX Runtime | 1.08 s |
+
+- **Same results.** The export keeps the input shape free, so the model gets the same pixels as in PyTorch. On 14 test images (two sample photos, also resized, zoomed and cropped), both returned the same 13 boxes with the same emotions; confidences differed by at most 0.000001 and box corners by less than 0.001 px. Only one of those images held a face close enough to be shown, so this checks that the numbers agree, not how accurate the model is. The test-set evaluation has not been repeated on a Raspberry Pi.
+- **First load.** The export takes about 25 seconds once per weights file. It is kept in `outputs/.cache/` (82 MB, about twice the size of the weights) under a name that carries a hash of the weights, so retrained weights get a new export and the old one is removed.
+- **If it fails.** When the export cannot be made or opened, the model runs in PyTorch and the status bar says why.
+- **Turning it off.** Set `ARM_CPU_EXPORT = False` in `purrari/config.py`.
+
+At about one second per frame, the live view on a Raspberry Pi 5 shows roughly one new frame per second. Nothing in the measurements above was taken with a camera.
 
 ## Run the model on photos
 
@@ -288,7 +308,7 @@ The value is `wait`, `ask permission`, `continue` or `end`. Each agent has its o
 
 ## Saved files
 
-Everything is saved only when you ask for it, by default under `outputs/`.
+Everything is saved only when you ask for it, by default under `outputs/`. The one exception is `outputs/.cache/`, where Purrari keeps the ONNX export it makes on a Raspberry Pi; that folder can be deleted at any time.
 
 | From | File | Content |
 |---|---|---|
@@ -314,7 +334,7 @@ Everything is saved only when you ask for it, by default under `outputs/`.
 main.py                  Start the application
 purrari/
 ├── app.py               Main window, model loading, tabs
-├── detector.py          Ultralytics wrapper: detections, per-emotion scores
+├── detector.py          Ultralytics wrapper: detections, per-emotion scores, the ONNX export on ARM
 ├── evaluation.py        Photos and test sets: loading, matching, metrics, report files
 ├── planner.py           Interaction state, uniform-cost search, if-then rules
 ├── session.py           Both agents on the same input, each in its own exchange (camera or video)
@@ -336,7 +356,7 @@ tools/make_icon.py       Draws the application icon
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, photos chosen one by one with and without labels, the results of one photo face by face, the comparison of two test sets and averaging over time. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, the exchange each agent runs on its own decisions, the two exchanges drifting apart after the agents differ, how each agent reports its decision, the session log with one or both agents logged, reading a log back exactly as it was written, a session without the window (steps, new exchanges, the rule that a video begins a new exchange for both agents when either one is over, a step of a video without an `On screen` line), and the action comparison with its report files.
+The tests cover box matching (including equality with the Ultralytics confusion matrix on random data), the metrics, the Wilson interval, dataset and label reading in both layouts, class-name mapping, photos chosen one by one with and without labels, the results of one photo face by face, the comparison of two test sets, averaging over time, and when the model runs as an ONNX export and how the cached export is named. For the coach they cover the state, the if-then rules, the overrides, the worked example (uneasy at the greeting: ask, then wait), a check of uniform-cost search against trying every action sequence, the exchange each agent runs on its own decisions, the two exchanges drifting apart after the agents differ, how each agent reports its decision, the session log with one or both agents logged, reading a log back exactly as it was written, a session without the window (steps, new exchanges, the rule that a video begins a new exchange for both agents when either one is over, a step of a video without an `On screen` line), and the action comparison with its report files.
 
 ## Limits
 

@@ -37,7 +37,7 @@ python3 -m venv .venv
   lets the tests run them without the window. Keep it that way.
 - `purrari/app.py`, `purrari/theme.py` and `purrari/ui/` (one file per tab): the window.
 - `tests/`: unit tests for the evaluation, the planner, the session, the session log, the
-  comparison and the averaging over time.
+  comparison, the averaging over time and the choice of what runs the model.
 - `models/`, `outputs/`, `datasets/`: weights, saved results and data. All three are ignored
   by git, except `models/README.md` and `outputs/.gitkeep`.
 
@@ -59,6 +59,12 @@ The README's "Project layout" section describes every module in one line.
 - **The coach's defaults are placeholders**, not taken from a psychology source. Do not
   describe them as validated.
 - **Model weights.** `.pt` files are pickles and are never committed. Load only trusted ones.
+- **On an ARM CPU the model runs as an ONNX export.** `detector.py` exports `.pt` weights once,
+  with a free input shape, and keeps the file in `outputs/.cache/` under a name that carries a
+  hash of the weights. The export must see the same pixels as PyTorch, so do not make it a
+  fixed-shape or quantized one without measuring the results again. `onnx` and `onnxruntime`
+  are needed only there; keep them out of the imports at the top of a file. Saved reports name
+  what ran the model.
 - **Colors.** The window is dark; charts saved with a report are light. Both sets are in
   `theme.py`. Every colored mark also carries its name.
 - **Screenshots** show drawn emoji faces, never photos of people.

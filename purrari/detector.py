@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import platform
+import tempfile
 import threading
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,6 +116,39 @@ def is_torchscript(path: Path) -> bool:
         return False
 
 
+def file_digest(path: Path) -> str:
+    """Short hash of what a file contains."""
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()[:12]
+
+
+def export_cache_path(weights: Path) -> Path:
+    """Where the ONNX export of these weights is kept.
+
+    The name carries a hash of the weights file, so retrained weights with the same
+    file name never run an old export.
+    """
+    return config.OUTPUTS_DIR / ".cache" / f"{weights.stem}-{config.IMAGE_SIZE}-{file_digest(weights)}.onnx"
+
+
+def uses_export(weights: Path, device: str, machine: str | None = None) -> bool:
+    """True when the weights should run as an ONNX export: .pt weights on a 64-bit ARM CPU.
+
+    That is a Raspberry Pi. There ONNX Runtime is much faster than PyTorch (see the README).
+    """
+    machine = (machine or platform.machine()).lower()
+    return (
+        config.ARM_CPU_EXPORT
+        and device == "cpu"
+        and machine in ("aarch64", "arm64")
+        and weights.suffix.lower() == ".pt"
+        and not is_torchscript(weights)
+    )
+
+
 def find_default_weights() -> Path | None:
     """Pick the weights to load at start-up: an emotion model first, then any model."""
     if not config.MODELS_DIR.is_dir():
@@ -144,7 +181,8 @@ def device_label(device: str) -> str:
 class EmotionDetector:
     """Wraps an Ultralytics YOLO model. Safe to call from several threads."""
 
-    def __init__(self, weights: str | Path, device: str = "auto"):
+    def __init__(self, weights: str | Path, device: str = "auto", notify: Callable[[str], None] | None = None):
+        """Load the weights. `notify` is called with a message when loading takes a slow extra step."""
         from ultralytics import YOLO
 
         self.path = Path(weights)
@@ -161,10 +199,49 @@ class EmotionDetector:
                 load_path.unlink()
             load_path.symlink_to(self.path.resolve())
 
-        self.model = YOLO(str(load_path), task="detect")
-        self.names: dict[int, str] = {int(k): str(v) for k, v in self.model.names.items()}
         self.device = pick_device(device)
+        self.runtime = "PyTorch"  # what runs the model: "PyTorch" or "ONNX Runtime"
+        self.runtime_note = ""  # why the export is not used, when it was tried and failed
+        self.model = None
+        if uses_export(self.path, self.device):
+            try:
+                self.model = YOLO(str(self._onnx_export(notify)), task="detect")
+                self.model.names  # opens the export, so a damaged one fails here and not on a frame
+                self.runtime = "ONNX Runtime"
+            except Exception as error:  # the export is only a faster copy: PyTorch still works
+                self.model = None
+                self.runtime_note = (f"The ONNX export could not be used ({type(error).__name__}: {error}), "
+                                     "so the model runs in PyTorch.")
+        if self.model is None:
+            self.model = YOLO(str(load_path), task="detect")
+        self.names: dict[int, str] = {int(k): str(v) for k, v in self.model.names.items()}
         self._lock = threading.Lock()  # one inference at a time (the GPU is shared by all tabs)
+
+    def _onnx_export(self, notify: Callable[[str], None] | None) -> Path:
+        """Return the ONNX export of the weights. It is made once and then kept in outputs/.cache."""
+        from ultralytics import YOLO
+
+        target = export_cache_path(self.path)
+        if target.is_file():
+            return target
+        if notify:
+            notify(f"Preparing {self.path.name} for this processor. This happens once and can take a minute…")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Ultralytics writes an export beside the weights it reads. Reading them through a link
+        # in a temporary folder keeps models/ clean: an .onnx file there would be loaded at start.
+        with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+            link = Path(folder) / self.path.name
+            link.symlink_to(self.path.resolve())
+            # dynamic=True keeps the input shape free, so the export sees the same pixels as PyTorch.
+            made = YOLO(str(link), task="detect").export(
+                format="onnx", imgsz=config.IMAGE_SIZE, dynamic=True, half=False, verbose=False
+            )
+            Path(made).replace(target)
+        prefix = f"{self.path.stem}-{config.IMAGE_SIZE}-"
+        for other in target.parent.iterdir():  # exports of earlier versions of these weights
+            if other != target and other.name.startswith(prefix) and other.suffix == ".onnx":
+                other.unlink(missing_ok=True)
+        return target
 
     @property
     def n_classes(self) -> int:
